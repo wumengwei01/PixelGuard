@@ -582,6 +582,10 @@ class PixelGuardRepository(
 
     suspend fun setOtaFeedUrl(url: String) = prefsRepo.setOtaFeedUrl(url)
     suspend fun setAutoCheckOtaEnabled(enabled: Boolean) = prefsRepo.setAutoCheckOtaEnabled(enabled)
+    suspend fun setThemeMode(mode: com.pixelguard.core.model.ThemeMode) = prefsRepo.setThemeMode(mode)
+    suspend fun setDarkStyle(style: com.pixelguard.core.model.DarkStyle) = prefsRepo.setDarkStyle(style)
+    suspend fun setDynamicColorEnabled(enabled: Boolean) = prefsRepo.setDynamicColorEnabled(enabled)
+    suspend fun setAppLanguage(language: com.pixelguard.core.model.AppLanguage) = prefsRepo.setAppLanguage(language)
 
     suspend fun clearAuditLogs() = withContext(Dispatchers.IO) {
         runCatching { db.actionAuditDao().clearAll() }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PixelGuard</string>
+    <string name="qs_tile_label">省電力クリーン</string>
+    <string name="channel_automation_name">省電力オートメーション</string>
+    <string name="channel_automation_desc">低残量・夜間・充電・温度ルールの実行概要を通知</string>
+    <string name="channel_shizuku_name">Shizuku 接続状態</string>
+    <string name="channel_shizuku_desc">端末再起動後に Shizuku の再起動を案内します</string>
+    <string name="channel_ota_name">OTA 更新通知</string>
+    <string name="channel_ota_desc">PixelGuard の新バージョン公開時に通知します</string>
+</resources>

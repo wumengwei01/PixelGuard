@@ -10,11 +10,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pixelguard.core.system.OtaCheckWorker
 import com.pixelguard.ui.PixelGuardRootScreen
 import com.pixelguard.ui.PixelGuardViewModel
+import com.pixelguard.ui.i18n.LocalAppStrings
+import com.pixelguard.ui.i18n.stringsFor
 import com.pixelguard.ui.theme.PixelGuardTheme
 
 class MainActivity : ComponentActivity() {
@@ -38,11 +44,21 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            PixelGuardTheme {
-                PixelGuardRootScreen(
-                    viewModel = viewModel,
-                    requestedTab = requestedTab.intValue
-                )
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val prefs = state.preferences
+            val strings = remember(prefs.appLanguage) { stringsFor(prefs.appLanguage) }
+
+            PixelGuardTheme(
+                themeMode = prefs.themeMode,
+                darkStyle = prefs.darkStyle,
+                dynamicColor = prefs.dynamicColorEnabled
+            ) {
+                CompositionLocalProvider(LocalAppStrings provides strings) {
+                    PixelGuardRootScreen(
+                        viewModel = viewModel,
+                        requestedTab = requestedTab.intValue
+                    )
+                }
             }
         }
     }

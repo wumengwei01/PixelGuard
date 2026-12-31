@@ -392,6 +392,47 @@ class PixelGuardViewModel(
         _snackbarEvents.tryEmit(msg)
     }
 
+    fun setThemeMode(mode: com.pixelguard.core.model.ThemeMode) {
+        viewModelScope.launch {
+            runSafe {
+                repository.setThemeMode(mode)
+                val s = com.pixelguard.ui.i18n.stringsFor(uiState.value.preferences.appLanguage)
+                _snackbarEvents.tryEmit(s.themeSavedToast(s.themeModeLabel(mode)))
+            }
+        }
+    }
+
+    fun setDarkStyle(style: com.pixelguard.core.model.DarkStyle) {
+        viewModelScope.launch {
+            runSafe {
+                repository.setDarkStyle(style)
+                val s = com.pixelguard.ui.i18n.stringsFor(uiState.value.preferences.appLanguage)
+                _snackbarEvents.tryEmit(s.darkStyleSavedToast(s.darkStyleLabel(style)))
+            }
+        }
+    }
+
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            runSafe { repository.setDynamicColorEnabled(enabled) }
+        }
+    }
+
+    fun setAppLanguage(language: com.pixelguard.core.model.AppLanguage) {
+        viewModelScope.launch {
+            runSafe {
+                repository.setAppLanguage(language)
+                val s = com.pixelguard.ui.i18n.stringsFor(language)
+                val label = if (language == com.pixelguard.core.model.AppLanguage.SYSTEM) {
+                    s.languageFollowSystem
+                } else {
+                    language.nativeLabel
+                }
+                _snackbarEvents.tryEmit(s.languageSavedToast(label))
+            }
+        }
+    }
+
     fun clearAuditLogs() {
         viewModelScope.launch {
             repository.clearAuditLogs()

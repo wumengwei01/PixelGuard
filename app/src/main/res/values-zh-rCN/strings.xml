@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PixelGuard</string>
+    <string name="qs_tile_label">一键省电清理</string>
+    <string name="channel_automation_name">自动化省电通知</string>
+    <string name="channel_automation_desc">显示低电量、夜间、充电与温控规则触发摘要</string>
+    <string name="channel_shizuku_name">Shizuku 连接状态</string>
+    <string name="channel_shizuku_desc">当设备重启导致 Shizuku 断开时提醒重新启动</string>
+    <string name="channel_ota_name">OTA 在线更新推送</string>
+    <string name="channel_ota_desc">发现 PixelGuard 新版本时主动推送更新通知</string>
+</resources>

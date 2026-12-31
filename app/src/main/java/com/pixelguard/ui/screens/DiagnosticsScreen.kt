@@ -1,7 +1,12 @@
 package com.pixelguard.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,12 +21,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -40,14 +49,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pixelguard.BuildConfig
+import com.pixelguard.core.model.AppLanguage
+import com.pixelguard.core.model.DarkStyle
+import com.pixelguard.core.model.ThemeMode
 import com.pixelguard.core.ota.OtaCheckStatus
 import com.pixelguard.core.ota.OtaDownloadState
 import com.pixelguard.core.ota.OtaReleaseInfo
 import com.pixelguard.ui.PixelGuardUiState
+import com.pixelguard.ui.i18n.LocalAppStrings
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -61,6 +75,10 @@ fun DiagnosticsScreen(
     onOpenDeveloperOptions: () -> Unit,
     onTogglePowerSaverLinkage: (Boolean) -> Unit,
     onToggle60HzLinkage: (Boolean) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetDarkStyle: (DarkStyle) -> Unit,
+    onToggleDynamicColor: (Boolean) -> Unit,
+    onSetAppLanguage: (AppLanguage) -> Unit,
     onToggleAutoCheckOta: (Boolean) -> Unit,
     onSaveOtaFeedUrl: (String) -> Unit,
     onCheckOtaNow: () -> Unit,
@@ -68,6 +86,7 @@ fun DiagnosticsScreen(
     onInstallOtaFile: (String) -> Unit,
     onClearLogs: () -> Unit
 ) {
+    val s = LocalAppStrings.current
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     LazyColumn(
@@ -90,7 +109,22 @@ fun DiagnosticsScreen(
             )
         }
 
-        // 1. Shizuku Dual-Track Diagnostics Card
+        // 1. Appearance (3 Theme Modes + 3 Dark Styles) & Multi-Language Card
+        item {
+            AppearanceAndLanguageCard(
+                themeMode = state.preferences.themeMode,
+                darkStyle = state.preferences.darkStyle,
+                dynamicColorEnabled = state.preferences.dynamicColorEnabled,
+                appLanguage = state.preferences.appLanguage,
+                supportsDynamicColor = state.device.sdkInt >= 31,
+                onSetThemeMode = onSetThemeMode,
+                onSetDarkStyle = onSetDarkStyle,
+                onToggleDynamicColor = onToggleDynamicColor,
+                onSetAppLanguage = onSetAppLanguage
+            )
+        }
+
+        // 2. Shizuku Dual-Track Diagnostics Card
         item {
             Card(
                 shape = RoundedCornerShape(24.dp),
@@ -108,7 +142,7 @@ fun DiagnosticsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Shizuku 雙軌特權通道",
+                            text = s.shizukuCardTitle,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -121,7 +155,7 @@ fun DiagnosticsScreen(
                             }
                         ) {
                             Text(
-                                text = if (state.shizuku.isReady) "UID ${state.shizuku.serverUid}" else "未連線",
+                                text = if (state.shizuku.isReady) "UID ${state.shizuku.serverUid}" else s.shizukuOfflineBadge,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (state.shizuku.isReady) {
@@ -141,14 +175,14 @@ fun DiagnosticsScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!state.shizuku.isReady && state.shizuku.isBinderAlive) {
-                            Button(onClick = onRequestPermission) { Text("立即授權") }
+                            Button(onClick = onRequestPermission) { Text(s.shizukuGrantNowBtn) }
                         } else if (!state.shizuku.isReady) {
-                            Button(onClick = onOpenShizuku) { Text("啟動 Shizuku") }
+                            Button(onClick = onOpenShizuku) { Text(s.shizukuLaunchBtn) }
                         }
                         FilledTonalButton(onClick = onOpenDeveloperOptions) {
-                            Text("無線偵錯設定")
+                            Text(s.wirelessDebugBtn)
                         }
-                        OutlinedButton(onClick = onRefresh) { Text("重檢") }
+                        OutlinedButton(onClick = onRefresh) { Text(s.recheckBtn) }
                     }
 
                     if (!state.shizuku.isReady) {
@@ -212,12 +246,12 @@ fun DiagnosticsScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = "偵測裝置：${state.device.model}（${state.device.chipLabel} · ${state.device.androidVersionLabel}）",
+                                text = "${s.detectedDevicePrefix}${state.device.model}（${state.device.chipLabel} · ${state.device.androidVersionLabel}）",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "相容設定檔：${state.device.oemFamily.labelZh} · L0 系統核心白名單已自動啟用",
+                                text = s.compatProfileLine(state.device.oemFamily.labelZh),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -286,7 +320,7 @@ fun DiagnosticsScreen(
                                     )
                                 }
                                 Text(
-                                    text = if (cap.available) "可用" else "待連線",
+                                    text = if (cap.available) s.capAvailable else s.capPending,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (cap.available) {
@@ -302,7 +336,7 @@ fun DiagnosticsScreen(
             }
         }
 
-        // 2. System Linkage Settings
+        // 3. System Linkage Settings
         item {
             Card(
                 shape = RoundedCornerShape(24.dp),
@@ -315,7 +349,7 @@ fun DiagnosticsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "系統級省電聯動設定",
+                        text = s.systemLinkageTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -325,12 +359,12 @@ fun DiagnosticsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("允許聯動系統省電模式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(s.linkagePowerSaverTitle, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
                                 text = if (state.device.isHyperOsFamily) {
-                                    "同步控制 low_power 與 HyperOS POWER_SAVE_MODE_OPEN"
+                                    s.linkagePowerSaverHyperOs
                                 } else {
-                                    "低電量規則可透過 settings put global low_power 自動開關"
+                                    s.linkagePowerSaverGeneric
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -347,12 +381,12 @@ fun DiagnosticsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("允許低電量鎖定 60Hz 更新率", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(s.linkage60HzTitle, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
                                 text = if (state.device.isHyperOsFamily) {
-                                    "相容 HyperOS user_refresh_rate 與 peak_refresh_rate，離開低電量自動還原"
+                                    s.linkage60HzHyperOs
                                 } else {
-                                    "離開低電量或充電時自動還原原本流暢顯示更新率設定"
+                                    s.linkage60HzGeneric
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -367,7 +401,7 @@ fun DiagnosticsScreen(
             }
         }
 
-        // 3. Audit Log Header
+        // 4. Audit Log Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -375,12 +409,12 @@ fun DiagnosticsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "操作稽核日誌",
+                    text = s.auditLogTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 TextButton(onClick = onClearLogs) {
-                    Text("清除紀錄")
+                    Text(s.clearLogsBtn)
                 }
             }
         }
@@ -388,7 +422,7 @@ fun DiagnosticsScreen(
         if (state.auditLogs.isEmpty()) {
             item {
                 Text(
-                    text = "尚無執行紀錄",
+                    text = s.noAuditLogs,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -441,6 +475,176 @@ fun DiagnosticsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AppearanceAndLanguageCard(
+    themeMode: ThemeMode,
+    darkStyle: DarkStyle,
+    dynamicColorEnabled: Boolean,
+    appLanguage: AppLanguage,
+    supportsDynamicColor: Boolean,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetDarkStyle: (DarkStyle) -> Unit,
+    onToggleDynamicColor: (Boolean) -> Unit,
+    onSetAppLanguage: (AppLanguage) -> Unit
+) {
+    val s = LocalAppStrings.current
+
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Palette,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = s.appearanceCardTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // 1. Theme Mode (Follow System / Light / Dark)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = s.themeModeSectionTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = themeMode == mode,
+                            onClick = { onSetThemeMode(mode) },
+                            label = { Text(s.themeModeLabel(mode)) }
+                        )
+                    }
+                }
+            }
+
+            // 2. Three Dark Styles (Charcoal / AMOLED Pure Black / Midnight Blue)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = s.darkStyleSectionTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = s.darkStyleHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DarkStyle.entries.forEach { style ->
+                        val swatchColor = when (style) {
+                            DarkStyle.CHARCOAL -> Color(0xFF1F2228)
+                            DarkStyle.AMOLED_BLACK -> Color(0xFF000000)
+                            DarkStyle.MIDNIGHT_BLUE -> Color(0xFF0E1D38)
+                        }
+                        FilterChip(
+                            selected = darkStyle == style,
+                            onClick = { onSetDarkStyle(style) },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                )
+                            },
+                            label = { Text(s.darkStyleLabel(style)) }
+                        )
+                    }
+                }
+            }
+
+            // 3. Dynamic Color toggle on Android 12+
+            if (supportsDynamicColor) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = s.dynamicColorTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = s.dynamicColorSub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = dynamicColorEnabled,
+                        onCheckedChange = onToggleDynamicColor
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            // 4. Language selector (Follow System / zh-TW / zh-CN / EN / JA)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = s.languageSectionTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppLanguage.entries.forEach { lang ->
+                        val label = if (lang == AppLanguage.SYSTEM) {
+                            s.languageFollowSystem
+                        } else {
+                            lang.nativeLabel
+                        }
+                        FilterChip(
+                            selected = appLanguage == lang,
+                            onClick = { onSetAppLanguage(lang) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun OtaUpdateCard(
     otaStatus: OtaCheckStatus,
@@ -453,6 +657,7 @@ private fun OtaUpdateCard(
     onDownload: (OtaReleaseInfo) -> Unit,
     onInstallFile: (String) -> Unit
 ) {
+    val s = LocalAppStrings.current
     var editingUrl by remember { mutableStateOf(feedUrl) }
     var showFeedEditor by remember { mutableStateOf(false) }
 
@@ -485,7 +690,7 @@ private fun OtaUpdateCard(
                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Text(
-                        text = "OTA 線上推送更新",
+                        text = s.otaCardTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -512,13 +717,13 @@ private fun OtaUpdateCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "背景自動推送新版本通知",
+                        text = s.otaAutoCheckTitle,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Text(
-                        text = "每 6 小時於連網時低耗電檢查 GitHub Releases",
+                        text = s.otaAutoCheckSub,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                     )
@@ -533,7 +738,7 @@ private fun OtaUpdateCard(
             when (otaStatus) {
                 OtaCheckStatus.Idle -> {
                     Text(
-                        text = "更新來源：$feedUrl",
+                        text = "${s.otaSourcePrefix}$feedUrl",
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -550,7 +755,7 @@ private fun OtaUpdateCard(
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "正在連線檢查線上新版本...",
+                            text = s.otaCheckingText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -562,7 +767,7 @@ private fun OtaUpdateCard(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
                     ) {
                         Text(
-                            text = "目前已是最新版本 v${otaStatus.currentVersion}（來源：$feedUrl）",
+                            text = s.otaUpToDateText(otaStatus.currentVersion, feedUrl),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -604,14 +809,14 @@ private fun OtaUpdateCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "發現新版本 v${release.versionName}",
+                                    text = s.otaFoundNewVersion(release.versionName),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 if (release.apkSizeBytes > 0L) {
                                     Text(
-                                        text = "%.1f MB".format(release.apkSizeBytes / (1024f * 1024f)),
+                                        text = java.lang.String.format(Locale.US, "%.1f MB", release.apkSizeBytes / (1024f * 1024f)),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -644,7 +849,7 @@ private fun OtaUpdateCard(
                                 }
                                 OtaDownloadState.Verifying -> {
                                     Text(
-                                        text = "正在執行 SHA-256 完整性校驗...",
+                                        text = s.otaVerifyingSha,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -655,7 +860,7 @@ private fun OtaUpdateCard(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = CircleShape
                                     ) {
-                                        Text("校驗通過 · 立即安裝 v${release.versionName}")
+                                        Text(s.otaReadyInstallBtn(release.versionName))
                                     }
                                 }
                                 is OtaDownloadState.Failed -> {
@@ -669,7 +874,7 @@ private fun OtaUpdateCard(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = CircleShape
                                     ) {
-                                        Text("重新下載更新")
+                                        Text(s.otaRetryDownloadBtn)
                                     }
                                 }
                                 OtaDownloadState.Idle -> {
@@ -678,7 +883,7 @@ private fun OtaUpdateCard(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = CircleShape
                                     ) {
-                                        Text("立即下載並安裝 v${release.versionName}")
+                                        Text(s.otaDownloadAndInstallBtn(release.versionName))
                                     }
                                 }
                             }
@@ -693,19 +898,19 @@ private fun OtaUpdateCard(
                     onValueChange = { editingUrl = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("GitHub owner/repo 或 latest.json 網址") },
+                    label = { Text(s.otaSourceFieldLabel) },
                     placeholder = { Text("wumengwei01/PixelGuard") }
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = { showFeedEditor = false }) { Text("取消") }
+                    TextButton(onClick = { showFeedEditor = false }) { Text(s.cancelBtn) }
                     Spacer(Modifier.width(6.dp))
                     Button(onClick = {
                         onSaveFeedUrl(editingUrl)
                         showFeedEditor = false
-                    }) { Text("儲存來源") }
+                    }) { Text(s.otaSaveSourceBtn) }
                 }
             }
 
@@ -714,10 +919,10 @@ private fun OtaUpdateCard(
                     onClick = onCheckNow,
                     enabled = otaStatus !is OtaCheckStatus.Checking
                 ) {
-                    Text("立即檢查更新")
+                    Text(s.otaCheckNowBtn)
                 }
                 FilledTonalButton(onClick = { showFeedEditor = !showFeedEditor }) {
-                    Text(if (showFeedEditor) "收合來源" else "設定更新來源")
+                    Text(if (showFeedEditor) s.otaHideSourceBtn else s.otaEditSourceBtn)
                 }
             }
         }

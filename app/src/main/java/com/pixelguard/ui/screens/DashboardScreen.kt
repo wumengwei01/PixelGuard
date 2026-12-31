@@ -73,6 +73,7 @@ fun DashboardScreen(
     onForceStopAndLockSingle: (ManagedAppInfo) -> Unit,
     onNavigateToApps: () -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     val runningNonProtected = state.apps.count {
         !it.isProtected && it.processState == ProcessState.RUNNING_BACKGROUND
     }
@@ -145,12 +146,12 @@ fun DashboardScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "高耗電活躍背景",
+                    text = s.topDrainersTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 TextButton(onClick = onNavigateToApps) {
-                    Text("管理全部")
+                    Text(s.manageAllBtn)
                 }
             }
         }
@@ -177,9 +178,9 @@ fun DashboardScreen(
                         )
                         Text(
                             text = if (state.shizuku.isReady) {
-                                "目前沒有高耗電活躍背景進程，${state.device.model} 待機狀態良好！"
+                                s.noDrainersReady(state.device.model)
                             } else {
-                                "授權 Shizuku 後即可偵測正在背景活躍與持有 WakeLock 的應用程式。"
+                                s.noDrainersNeedShizuku
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -193,7 +194,7 @@ fun DashboardScreen(
                 DrainerRowCard(
                     app = app,
                     enabled = state.shizuku.isReady && !state.isBusyAction,
-                    actionLabel = if (lockByDefault) "強停並鎖定" else "強停",
+                    actionLabel = if (lockByDefault) s.actionForceStopAndLock else s.actionForceStop,
                     onForceStop = {
                         if (lockByDefault) onForceStopAndLockSingle(app) else onForceStopSingle(app)
                     }
@@ -209,6 +210,7 @@ private fun TelemetryHeroCard(
     runningCount: Int,
     frozenCount: Int
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     val bat = state.battery
     Card(
         shape = RoundedCornerShape(26.dp),
@@ -231,7 +233,7 @@ private fun TelemetryHeroCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "電池與 ${state.device.chipLabel} 遙測",
+                            text = s.telemetryTitle(state.device.chipLabel),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -264,7 +266,7 @@ private fun TelemetryHeroCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (bat.isCharging) "充電中" else if (bat.isPowerSaveMode) "系統省電中" else "放電中",
+                            text = if (bat.isCharging) s.stateCharging else if (bat.isPowerSaveMode) s.statePowerSave else s.stateDischarging,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(bottom = 6.dp)
@@ -284,7 +286,7 @@ private fun TelemetryHeroCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "%.2f W".format(bat.powerWatts),
+                        text = java.lang.String.format(java.util.Locale.US, "%.2f W", bat.powerWatts),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -298,19 +300,19 @@ private fun TelemetryHeroCard(
                 MetricTile(
                     modifier = Modifier.weight(1f),
                     value = runningCount.toString(),
-                    label = "活躍背景",
+                    label = s.metricActiveBg,
                     accentColor = if (runningCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
                 )
                 MetricTile(
                     modifier = Modifier.weight(1f),
                     value = frozenCount.toString(),
-                    label = "系統凍結",
+                    label = s.metricFrozen,
                     accentColor = MaterialTheme.colorScheme.primary
                 )
                 MetricTile(
                     modifier = Modifier.weight(1f),
-                    value = "%.1f°C".format(bat.temperatureC),
-                    label = bat.thermalSeverity.labelZh,
+                    value = java.lang.String.format(java.util.Locale.US, "%.1f°C", bat.temperatureC),
+                    label = s.thermalSeverityLabel(bat.thermalSeverity),
                     accentColor = if (bat.thermalSeverity.isElevated || bat.temperatureC >= 39f) {
                         MaterialTheme.colorScheme.error
                     } else {
@@ -368,6 +370,7 @@ private fun OneTapKillCard(
     onExecute: () -> Unit,
     onUnlockAll: () -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     Card(
         shape = RoundedCornerShape(26.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
@@ -384,7 +387,7 @@ private fun OneTapKillCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "一鍵強制停止引擎",
+                    text = s.killEngineTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -393,21 +396,21 @@ private fun OneTapKillCard(
                     FilterChip(
                         selected = mode == KillMode.SMART,
                         onClick = { onSetMode(KillMode.SMART) },
-                        label = { Text("智慧") }
+                        label = { Text(s.killModeSmartChip) }
                     )
                     FilterChip(
                         selected = mode == KillMode.DEEP,
                         onClick = { onSetMode(KillMode.DEEP) },
-                        label = { Text("深度並鎖定") }
+                        label = { Text(s.killModeDeepChip) }
                     )
                 }
             }
 
             Text(
                 text = if (mode == KillMode.SMART) {
-                    "優先終止 $candidateCount 個正在背景活躍的非白名單 App，保留 $frozenCount 個系統凍結快取，避免 $chipLabel 冷啟動反而更耗電。"
+                    s.killSmartDesc(candidateCount, frozenCount, chipLabel)
                 } else {
-                    "深度強停並鎖定：將對 $candidateCount 個非白名單進程先封鎖背景執行與 WakeLock、降級為 Restricted，再強制停止，徹底防止自動重啟。"
+                    s.killDeepDesc(candidateCount)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -428,7 +431,7 @@ private fun OneTapKillCard(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("執行中...")
+                    Text(s.executingText)
                 } else {
                     Icon(
                         imageVector = if (mode == KillMode.DEEP) Icons.Rounded.Lock else Icons.Rounded.Bolt,
@@ -437,9 +440,9 @@ private fun OneTapKillCard(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = if (mode == KillMode.SMART) {
-                            "智慧終止活躍背景 ($candidateCount)"
+                            s.killSmartButton(candidateCount)
                         } else {
-                            "深度強制停止並鎖定 ($candidateCount)"
+                            s.killDeepButton(candidateCount)
                         },
                         fontWeight = FontWeight.SemiBold
                     )
@@ -469,7 +472,7 @@ private fun OneTapKillCard(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "目前已鎖定 $lockedCount 個 App（禁止背景重啟）",
+                                text = s.lockedCountLabel(lockedCount),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -485,7 +488,7 @@ private fun OneTapKillCard(
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("全部解鎖")
+                            Text(s.unlockAllBtn)
                         }
                     }
                 }
@@ -496,6 +499,7 @@ private fun OneTapKillCard(
 
 @Composable
 private fun PowerTrendCard(history: List<PowerSamplePoint>) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     val lineColor = MaterialTheme.colorScheme.primary
     val spikeColor = MaterialTheme.colorScheme.error
     val gridColor = MaterialTheme.colorScheme.outlineVariant
@@ -516,13 +520,13 @@ private fun PowerTrendCard(history: List<PowerSamplePoint>) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "即時放電電流趨勢 (mA)",
+                    text = s.trendCardTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 val latest = history.lastOrNull()?.dischargeMa
                 Text(
-                    text = if (latest != null) "最新 $latest mA" else "採樣累積中",
+                    text = if (latest != null) s.trendLatestMa(latest) else s.trendCollecting,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -538,7 +542,7 @@ private fun PowerTrendCard(history: List<PowerSamplePoint>) {
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "保持開啟或執行清理後，將自動繪製耗電變化曲線",
+                        text = s.trendEmptyHint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -619,9 +623,10 @@ private fun PowerTrendCard(history: List<PowerSamplePoint>) {
 private fun DrainerRowCard(
     app: ManagedAppInfo,
     enabled: Boolean,
-    actionLabel: String = "強停",
+    actionLabel: String,
     onForceStop: () -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
@@ -651,7 +656,7 @@ private fun DrainerRowCard(
                             color = MaterialTheme.colorScheme.errorContainer
                         ) {
                             Text(
-                                text = "喚醒 ${app.alarmWakeupCount} 次",
+                                text = s.wakeupBadge(app.alarmWakeupCount),
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
@@ -689,11 +694,12 @@ private fun MemoryCleanerCard(
     onSetMode: (MemoryCleanMode) -> Unit,
     onClean: () -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     val progress = (memory.usedPercent / 100f).coerceIn(0f, 1f)
     val isHighPressure = memory.usedPercent >= 85 || memory.isLowMemory
-    val usedGb = memory.usedRamMb / 1024f
-    val totalGb = memory.totalRamMb / 1024f
-    val availGb = memory.availableRamMb / 1024f
+    val usedGbStr = java.lang.String.format(java.util.Locale.US, "%.1f", memory.usedRamMb / 1024f)
+    val totalGbStr = java.lang.String.format(java.util.Locale.US, "%.1f", memory.totalRamMb / 1024f)
+    val availGbStr = java.lang.String.format(java.util.Locale.US, "%.2f", memory.availableRamMb / 1024f)
 
     Card(
         shape = RoundedCornerShape(26.dp),
@@ -721,7 +727,7 @@ private fun MemoryCleanerCard(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "記憶體監控與清理",
+                        text = s.memoryCardTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -731,12 +737,12 @@ private fun MemoryCleanerCard(
                     FilterChip(
                         selected = mode == MemoryCleanMode.STANDARD,
                         onClick = { onSetMode(MemoryCleanMode.STANDARD) },
-                        label = { Text("標準") }
+                        label = { Text(s.memModeStandardChip) }
                     )
                     FilterChip(
                         selected = mode == MemoryCleanMode.DEEP,
                         onClick = { onSetMode(MemoryCleanMode.DEEP) },
-                        label = { Text("深度") }
+                        label = { Text(s.memModeDeepChip) }
                     )
                 }
             }
@@ -749,16 +755,16 @@ private fun MemoryCleanerCard(
                 ) {
                     Text(
                         text = if (memory.totalRamMb > 0L) {
-                            "已用 %.1f / %.1f GB（%d%%）".format(usedGb, totalGb, memory.usedPercent)
+                            s.memUsedFormat(usedGbStr, totalGbStr, memory.usedPercent)
                         } else {
-                            "讀取記憶體狀態中..."
+                            s.memReadingText
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                     Text(
-                        text = "可用 %.2f GB".format(availGb),
+                        text = s.memAvailFormat(availGbStr),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = if (isHighPressure) {
@@ -784,9 +790,9 @@ private fun MemoryCleanerCard(
                 )
 
                 val detailLine = buildList {
-                    if (memory.cachedRamMb > 0L) add("系統快取 ${memory.cachedRamMb} MB")
+                    if (memory.cachedRamMb > 0L) add(s.memCachedLabel(memory.cachedRamMb))
                     if (memory.swapTotalMb > 0L) add("zRAM ${memory.swapUsedMb}/${memory.swapTotalMb} MB")
-                    if (isHighPressure) add("記憶體壓力偏高")
+                    if (isHighPressure) add(s.memHighPressure)
                 }.joinToString(" · ")
                 if (detailLine.isNotEmpty()) {
                     Text(
@@ -798,11 +804,7 @@ private fun MemoryCleanerCard(
             }
 
             Text(
-                text = if (mode == MemoryCleanMode.STANDARD) {
-                    "標準釋放：向背景發送 TrimMemory 釋放圖檔快取並執行 am kill-all 回收背景快取，保留通知與白名單。"
-                } else {
-                    "深度釋放：先強制停止全部非白名單背景與快取進程，再執行 am kill-all 徹底釋放被佔用的 RAM。"
-                },
+                text = if (mode == MemoryCleanMode.STANDARD) s.memStandardDesc else s.memDeepDesc,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
@@ -812,14 +814,13 @@ private fun MemoryCleanerCard(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
                 ) {
+                    val beforeGb = java.lang.String.format(java.util.Locale.US, "%.2f", lastReport.availableBeforeMb / 1024f)
+                    val afterGb = java.lang.String.format(java.util.Locale.US, "%.2f", lastReport.availableAfterMb / 1024f)
                     Text(
                         text = if (lastReport.reclaimedMb > 0L) {
-                            "上次清理釋放 +${lastReport.reclaimedMb} MB（可用 %.2f → %.2f GB）".format(
-                                lastReport.availableBeforeMb / 1024f,
-                                lastReport.availableAfterMb / 1024f
-                            )
+                            s.memLastReclaimed(lastReport.reclaimedMb, beforeGb, afterGb)
                         } else {
-                            "上次執行「${lastReport.mode.labelZh}」已完成背景快取回收（壓縮 ${lastReport.trimmedCount} 項）"
+                            s.memLastTrimmed(s.memoryCleanModeLabel(lastReport.mode), lastReport.trimmedCount)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -841,7 +842,7 @@ private fun MemoryCleanerCard(
                 Icon(Icons.Rounded.CleaningServices, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (mode == MemoryCleanMode.STANDARD) "一鍵釋放記憶體" else "深度清理記憶體",
+                    text = if (mode == MemoryCleanMode.STANDARD) s.memCleanStandardBtn else s.memCleanDeepBtn,
                     fontWeight = FontWeight.SemiBold
                 )
             }

@@ -65,6 +65,7 @@ fun RulesScreen(
     ) -> Unit,
     onDeleteRule: (String) -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     var showAddDialog by remember { mutableStateOf(false) }
 
     if (showAddDialog) {
@@ -90,19 +91,19 @@ fun RulesScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "自動化情境省電規則",
+                        text = s.rulesHeaderTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "事件驅動與低頻排程，離開情境自動還原系統設定",
+                        text = s.rulesHeaderSubtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 FilledTonalButton(onClick = { showAddDialog = true }) {
                     Icon(Icons.Rounded.Add, contentDescription = null)
-                    Text("新增")
+                    Text(s.addBtn)
                 }
             }
         }
@@ -129,6 +130,7 @@ private fun RuleCard(
     onTestRun: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     Card(
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -161,7 +163,7 @@ private fun RuleCard(
                                 color = MaterialTheme.colorScheme.primaryContainer
                             ) {
                                 Text(
-                                    text = "生效中",
+                                    text = s.ruleActiveBadge,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -170,7 +172,7 @@ private fun RuleCard(
                         }
                     }
                     Text(
-                        text = "觸發：${rule.describeTrigger()}",
+                        text = "${s.ruleTriggerPrefix}${rule.describeTrigger()}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -194,14 +196,14 @@ private fun RuleCard(
                     IconButton(onClick = onDelete) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
-                            contentDescription = "刪除規則",
+                            contentDescription = s.deleteRuleDesc,
                             tint = MaterialTheme.colorScheme.error
                         )
                     }
                 }
                 TextButton(onClick = onTestRun, enabled = canExecute) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                    Text("立即試跑")
+                    Text(s.testRunBtn)
                 }
             }
         }
@@ -213,6 +215,7 @@ private fun AddRuleDialog(
     onDismiss: () -> Unit,
     onSave: (String, TriggerType, Int, Float, KillMode, Boolean, Boolean, Boolean) -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     var name by remember { mutableStateOf("") }
     var trigger by remember { mutableStateOf(TriggerType.BATTERY_LOW) }
     var batteryPct by remember { mutableIntStateOf(25) }
@@ -224,25 +227,25 @@ private fun AddRuleDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("新增自動化省電規則") },
+        title = { Text(s.addRuleDialogTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("規則名稱") },
-                    placeholder = { Text("例如：外出續航優先") },
+                    label = { Text(s.ruleNameLabel) },
+                    placeholder = { Text(s.ruleNamePlaceholder) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text("觸發條件", style = MaterialTheme.typography.labelLarge)
+                Text(s.triggerConditionLabel, style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(TriggerType.BATTERY_LOW, TriggerType.TENSOR_THERMAL).forEach { t ->
                         FilterChip(
                             selected = trigger == t,
                             onClick = { trigger = t },
-                            label = { Text(t.labelZh) }
+                            label = { Text(s.triggerTypeLabel(t)) }
                         )
                     }
                 }
@@ -251,20 +254,21 @@ private fun AddRuleDialog(
                         FilterChip(
                             selected = trigger == t,
                             onClick = { trigger = t },
-                            label = { Text(t.labelZh) }
+                            label = { Text(s.triggerTypeLabel(t)) }
                         )
                     }
                 }
 
                 if (trigger == TriggerType.BATTERY_LOW) {
-                    Text("電量門檻：≤ $batteryPct%", style = MaterialTheme.typography.bodySmall)
+                    Text(s.batteryThresholdLabel(batteryPct), style = MaterialTheme.typography.bodySmall)
                     Slider(
                         value = batteryPct.toFloat(),
                         onValueChange = { batteryPct = it.toInt() },
                         valueRange = 5f..50f
                     )
                 } else if (trigger == TriggerType.TENSOR_THERMAL) {
-                    Text("溫度門檻：≥ %.1f°C".format(thermalC), style = MaterialTheme.typography.bodySmall)
+                    val tempStr = java.lang.String.format(java.util.Locale.US, "%.1f", thermalC)
+                    Text(s.thermalThresholdLabel(tempStr), style = MaterialTheme.typography.bodySmall)
                     Slider(
                         value = thermalC,
                         onValueChange = { thermalC = it },
@@ -277,25 +281,25 @@ private fun AddRuleDialog(
                         FilterChip(
                             selected = killMode == KillMode.SMART,
                             onClick = { killMode = KillMode.SMART },
-                            label = { Text("智慧清理") }
+                            label = { Text(s.ruleKillSmartChip) }
                         )
                         FilterChip(
                             selected = killMode == KillMode.DEEP,
                             onClick = { killMode = KillMode.DEEP },
-                            label = { Text("深度停止") }
+                            label = { Text(s.ruleKillDeepChip) }
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = restrictBucket, onCheckedChange = { restrictBucket = it })
-                        Text("待機分組降級至 Restricted", style = MaterialTheme.typography.bodySmall)
+                        Text(s.ruleCheckRestrictBucket, style = MaterialTheme.typography.bodySmall)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = restrictBgOps, onCheckedChange = { restrictBgOps = it })
-                        Text("封鎖背景喚醒 (AppOps)", style = MaterialTheme.typography.bodySmall)
+                        Text(s.ruleCheckRestrictBgOps, style = MaterialTheme.typography.bodySmall)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = enablePowerSaver, onCheckedChange = { enablePowerSaver = it })
-                        Text("聯動系統省電模式", style = MaterialTheme.typography.bodySmall)
+                        Text(s.ruleCheckPowerSaver, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -303,10 +307,10 @@ private fun AddRuleDialog(
         confirmButton = {
             Button(onClick = {
                 onSave(name, trigger, batteryPct, thermalC, killMode, restrictBucket, restrictBgOps, enablePowerSaver)
-            }) { Text("儲存") }
+            }) { Text(s.saveBtn) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(s.cancelBtn) }
         }
     )
 }

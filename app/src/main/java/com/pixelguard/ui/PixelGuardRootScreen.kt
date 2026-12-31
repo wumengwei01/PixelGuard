@@ -69,6 +69,7 @@ fun PixelGuardRootScreen(
     requestedTab: Int = 0
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableIntStateOf(requestedTab) }
@@ -79,12 +80,12 @@ fun PixelGuardRootScreen(
         }
     }
 
-    val tabs = remember {
+    val tabs = remember(s) {
         listOf(
-            NavTab("總覽", Icons.Rounded.Dashboard),
-            NavTab("管控", Icons.Rounded.Shield),
-            NavTab("自動化", Icons.Rounded.Bolt),
-            NavTab("設定", Icons.Rounded.Terminal)
+            NavTab(s.tabOverview, Icons.Rounded.Dashboard),
+            NavTab(s.tabApps, Icons.Rounded.Shield),
+            NavTab(s.tabRules, Icons.Rounded.Bolt),
+            NavTab(s.tabSettings, Icons.Rounded.Terminal)
         )
     }
 
@@ -118,7 +119,7 @@ fun PixelGuardRootScreen(
                         onClick = { selectedTab = 3 },
                         label = {
                             Text(
-                                text = if (state.shizuku.isReady) "Shizuku 就緒" else "Shizuku 未連線",
+                                text = if (state.shizuku.isReady) s.shizukuReadyChip else s.shizukuOfflineChip,
                                 style = MaterialTheme.typography.labelMedium
                             )
                         },
@@ -148,7 +149,7 @@ fun PixelGuardRootScreen(
                         )
                     )
                     IconButton(onClick = { viewModel.refreshNow() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "重新掃描")
+                        Icon(Icons.Rounded.Refresh, contentDescription = s.refreshScanDesc)
                     }
                 }
             )
@@ -192,19 +193,19 @@ fun PixelGuardRootScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "OTA 發現新版本 v${otaAvailable.release.versionName}",
+                                text = s.otaBannerTitle(otaAvailable.release.versionName),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = "支援線上下載、SHA-256 校驗與一鍵安裝",
+                                text = s.otaBannerSubtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
                         FilledTonalButton(onClick = { selectedTab = 3 }) {
-                            Text("前往更新")
+                            Text(s.otaBannerButton)
                         }
                     }
                 }
@@ -263,6 +264,10 @@ fun PixelGuardRootScreen(
                     onOpenDeveloperOptions = { openDeveloperOptions(context) },
                     onTogglePowerSaverLinkage = viewModel::setSystemPowerSaverLinkage,
                     onToggle60HzLinkage = viewModel::set60HzLinkage,
+                    onSetThemeMode = viewModel::setThemeMode,
+                    onSetDarkStyle = viewModel::setDarkStyle,
+                    onToggleDynamicColor = viewModel::setDynamicColorEnabled,
+                    onSetAppLanguage = viewModel::setAppLanguage,
                     onToggleAutoCheckOta = viewModel::setAutoCheckOta,
                     onSaveOtaFeedUrl = viewModel::saveOtaFeedUrl,
                     onCheckOtaNow = viewModel::checkForOtaUpdate,
@@ -285,6 +290,7 @@ private fun ShizukuStatusBanner(
     onOpenShizuku: () -> Unit,
     onOpenGuide: () -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -299,7 +305,7 @@ private fun ShizukuStatusBanner(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "唯讀監控模式：$statusMessage",
+                text = "${s.readOnlyBannerPrefix}$statusMessage",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -307,15 +313,15 @@ private fun ShizukuStatusBanner(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isBinderAlive) {
                     FilledTonalButton(onClick = onRequestPermission) {
-                        Text(if (isPermissionGranted) "重新綁定服務" else "授權 Shizuku")
+                        Text(if (isPermissionGranted) s.rebindServiceBtn else s.grantShizukuBtn)
                     }
                 } else {
                     FilledTonalButton(onClick = onOpenShizuku) {
-                        Text(if (isInstalled) "開啟 Shizuku" else "前往無線偵錯設定")
+                        Text(if (isInstalled) s.openShizukuBtn else s.openDevSettingsBtn)
                     }
                 }
                 TextButton(onClick = onOpenGuide) {
-                    Text("重連引導")
+                    Text(s.reconnectGuideBtn)
                 }
             }
         }

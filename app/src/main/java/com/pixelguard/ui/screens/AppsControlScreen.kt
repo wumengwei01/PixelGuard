@@ -70,6 +70,7 @@ fun AppsControlScreen(
     onApplyRecommended: () -> Unit,
     onRestoreAllDefaults: () -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     var expandedPkg by remember { mutableStateOf<String?>(null) }
     var showRestoreDialog by remember { mutableStateOf(false) }
 
@@ -97,18 +98,16 @@ fun AppsControlScreen(
     if (showRestoreDialog) {
         AlertDialog(
             onDismissRequest = { showRestoreDialog = false },
-            title = { Text("還原所有系統預設權限？") },
-            text = {
-                Text("PixelGuard 將依據修改前保存的原始快照，恢復所有被調整過的 AppOps 背景限制與 Standby Bucket 待機分組。")
-            },
+            title = { Text(s.restoreDialogTitle) },
+            text = { Text(s.restoreDialogBody) },
             confirmButton = {
                 Button(onClick = {
                     showRestoreDialog = false
                     onRestoreAllDefaults()
-                }) { Text("確認還原") }
+                }) { Text(s.restoreConfirmBtn) }
             },
             dismissButton = {
-                TextButton(onClick = { showRestoreDialog = false }) { Text("取消") }
+                TextButton(onClick = { showRestoreDialog = false }) { Text(s.cancelBtn) }
             }
         )
     }
@@ -128,7 +127,7 @@ fun AppsControlScreen(
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
-                placeholder = { Text("搜尋 App 名稱或套件名...") },
+                placeholder = { Text(s.searchAppPlaceholder) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) }
             )
             FilledTonalButton(
@@ -136,7 +135,7 @@ fun AppsControlScreen(
                 enabled = state.shizuku.isReady && !state.isBusyAction,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
             ) {
-                Icon(Icons.Rounded.Restore, contentDescription = "還原預設")
+                Icon(Icons.Rounded.Restore, contentDescription = s.restoreDefaultsDesc)
             }
         }
 
@@ -152,7 +151,7 @@ fun AppsControlScreen(
                 FilterChip(
                     selected = state.appFilter == f,
                     onClick = { onFilterChange(f) },
-                    label = { Text(f.labelZh) }
+                    label = { Text(s.appFilterLabel(f)) }
                 )
             }
         }
@@ -171,7 +170,7 @@ fun AppsControlScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "批次封鎖高耗電社群/電商喚醒",
+                    text = s.batchHighDrainLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.weight(1f)
@@ -182,7 +181,7 @@ fun AppsControlScreen(
                     enabled = state.shizuku.isReady && !state.isBusyAction,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) {
-                    Text("一鍵套用")
+                    Text(s.applyOneTapBtn)
                 }
             }
         }
@@ -229,6 +228,7 @@ private fun AppControlCard(
     onForceStopAndLock: () -> Unit,
     onUnlock: () -> Unit
 ) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     val isLocked = app.whitelistLevel == WhitelistLevel.L0_SYSTEM_LOCKED
 
     Card(
@@ -276,7 +276,7 @@ private fun AppControlCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = if (app.backgroundRestricted) "已禁背景" else "允許背景",
+                        text = if (app.backgroundRestricted) s.bgRestrictedTag else s.bgAllowedTag,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (app.backgroundRestricted) {
                             MaterialTheme.colorScheme.tertiary
@@ -298,7 +298,7 @@ private fun AppControlCard(
 
                     Text(
                         text = "${app.category} · ${app.statusNote}" +
-                            if (app.alarmWakeupCount > 0) " · 喚醒 ${app.alarmWakeupCount} 次" else "",
+                            if (app.alarmWakeupCount > 0) " · ${s.wakeupBadge(app.alarmWakeupCount)}" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -309,8 +309,8 @@ private fun AppControlCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("禁止背景執行 (RUN_ANY_IN_BACKGROUND)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                            Text("從根源阻斷非前景自啟與排程喚醒", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(s.bgRestrictTitle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            Text(s.bgRestrictSub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = app.backgroundRestricted,
@@ -325,8 +325,8 @@ private fun AppControlCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("限制喚醒鎖 (WAKE_LOCK 進階)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                            Text("僅建議對異常耗電 App 啟用", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(s.wakeLockTitle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            Text(s.wakeLockSub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = app.wakeLockRestricted,
@@ -337,7 +337,7 @@ private fun AppControlCard(
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "App Standby Bucket 待機分組",
+                            text = s.standbyBucketTitle,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium
                         )
@@ -350,7 +350,7 @@ private fun AppControlCard(
                                     selected = app.standbyBucket == bucket,
                                     onClick = { onSetBucket(bucket) },
                                     enabled = shizukuReady && !isLocked,
-                                    label = { Text(bucket.labelZh) }
+                                    label = { Text(s.standbyBucketLabel(bucket)) }
                                 )
                             }
                         }
@@ -367,9 +367,9 @@ private fun AppControlCard(
                         ) {
                             Text(
                                 when {
-                                    isLocked -> "L0 系統鎖死"
-                                    app.whitelistLevel != WhitelistLevel.NONE -> "移出白名單"
-                                    else -> "加入白名單"
+                                    isLocked -> s.l0SystemLockedBtn
+                                    app.whitelistLevel != WhitelistLevel.NONE -> s.removeWhitelistBtn
+                                    else -> s.addWhitelistBtn
                                 }
                             )
                         }
@@ -379,14 +379,14 @@ private fun AppControlCard(
                                 onClick = onUnlock,
                                 enabled = shizukuReady && !isLocked
                             ) {
-                                Text("解除鎖定")
+                                Text(s.unlockBtn)
                             }
                         } else {
                             Button(
                                 onClick = onForceStopAndLock,
                                 enabled = shizukuReady && !app.isProtected
                             ) {
-                                Text("強停並鎖定")
+                                Text(s.actionForceStopAndLock)
                             }
                         }
 
@@ -394,7 +394,7 @@ private fun AppControlCard(
                             onClick = onForceStop,
                             enabled = shizukuReady && !app.isProtected && app.processState != ProcessState.STOPPED
                         ) {
-                            Text(if (app.processState == ProcessState.STOPPED) "已停止" else "僅強停")
+                            Text(if (app.processState == ProcessState.STOPPED) s.alreadyStoppedBtn else s.forceStopOnlyBtn)
                         }
                     }
                 }
@@ -405,29 +405,30 @@ private fun AppControlCard(
 
 @Composable
 private fun StatusPill(app: ManagedAppInfo) {
+    val s = com.pixelguard.ui.i18n.LocalAppStrings.current
     val (label, bg, fg) = when {
         app.whitelistLevel != WhitelistLevel.NONE -> Triple(
-            app.whitelistLevel.labelZh,
+            s.whitelistLevelLabel(app.whitelistLevel),
             MaterialTheme.colorScheme.secondaryContainer,
             MaterialTheme.colorScheme.onSecondaryContainer
         )
         app.isDeepLocked -> Triple(
-            "已鎖定",
+            s.pillLocked,
             MaterialTheme.colorScheme.tertiaryContainer,
             MaterialTheme.colorScheme.onTertiaryContainer
         )
         app.processState == ProcessState.RUNNING_BACKGROUND -> Triple(
-            "活躍背景",
+            s.pillActiveBg,
             MaterialTheme.colorScheme.errorContainer,
             MaterialTheme.colorScheme.onErrorContainer
         )
         app.processState == ProcessState.CACHED_FROZEN -> Triple(
-            "系統凍結",
+            s.pillFrozen,
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer
         )
         else -> Triple(
-            app.processState.labelZh,
+            s.processStateLabel(app.processState),
             MaterialTheme.colorScheme.surface,
             MaterialTheme.colorScheme.onSurfaceVariant
         )

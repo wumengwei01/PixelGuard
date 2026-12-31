@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PixelGuard</string>
+    <string name="qs_tile_label">Quick Power Clean</string>
+    <string name="channel_automation_name">Power Automation</string>
+    <string name="channel_automation_desc">Summaries when battery, night, charging, or thermal rules trigger</string>
+    <string name="channel_shizuku_name">Shizuku Status</string>
+    <string name="channel_shizuku_desc">Reminds you to restart Shizuku after device reboot</string>
+    <string name="channel_ota_name">OTA Update Alerts</string>
+    <string name="channel_ota_desc">Notifies you when a new PixelGuard release is published</string>
+</resources>
