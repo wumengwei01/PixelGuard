@@ -1,11 +1,11 @@
 {
-  "versionCode": 6,
-  "versionName": "1.0.5",
-  "apkFileName": "PixelGuard-v1.0.5.apk",
-  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.0.5.apk",
-  "apkSizeBytes": 3043640,
-  "sha256": "6332e4592e55176785c40753a2f1b4aad871d8d23a4d068b66ac9159c88b592d",
-  "publishedAt": "2026-12-31T14:25:00Z",
-  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.5",
-  "changelog": "PixelGuard v1.0.5 更新內容：\n• 新增 OTA 線上推送更新引擎（優先 GitHub CDN ota 分支避開 API 限流，並自動備援 GitHub Releases、自訂 latest.json 與 Google Drive）\n• 新增背景定時檢查（每 6 小時自動檢查並發送高優先度更新推播通知）\n• 新增 App 頂部更新提示橫幅與「設定」分頁內建更新卡片\n• 支援串流下載進度條、SHA-256 檔案完整性校驗與 FileProvider 一鍵安裝\n• 保留所有 Pixel / POCO HyperOS 深度強制停止並鎖定、RAM/zRAM 記憶體清理與自動化省電規則"
+  "versionCode": 7,
+  "versionName": "1.0.6",
+  "apkFileName": "PixelGuard-v1.0.6.apk",
+  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.0.6.apk",
+  "apkSizeBytes": 1595599,
+  "sha256": "adc10c1c5de03c77075fff814c39c906034c83b0c4ae9371f6cf73e64f29ade7",
+  "publishedAt": "2026-12-31T14:46:00Z",
+  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.6",
+  "changelog": "PixelGuard v1.0.6（穩定性更新 + 全面支援 Android 5.0+）：\n• 支援範圍擴展至 Android 5.0 (API 21) ～ Android 16+，補齊 v1+v2 雙簽章與 5 種解析度傳統桌面圖示\n• 修復多項低版本相容性閃退（NotificationChannel、PendingIntent、POST_NOTIFICATIONS、FileProvider 授權、contentLengthLong、Thermal/SOC/Category/Dialer API 分級與 Android 5-8 指令相容）\n• 重寫 Shizuku 特權命令執行引擎：加入跨版本看門狗逾時機制、Binder 12 秒上限與 DeadObjectException 自動斷線重連\n• 新增掃描與 OTA 下載並發互斥鎖（Mutex）、ViewModel/Worker 全域例外防護，並改用輕量套件查詢避免 TransactionTooLargeException\n• 修復點擊 OTA 更新通知於 App 已開啟時未自動切換至設定分頁的問題"
 }

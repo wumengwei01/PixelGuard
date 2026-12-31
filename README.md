@@ -1,6 +1,6 @@
 # PixelGuard — 免 Root 背景程式管控、省電、記憶體清理與 OTA 更新引擎（Shizuku）
 
-專為 **Google Pixel（Tensor）**、**Xiaomi / POCO（HyperOS，如 POCO F7 Pro）** 與 **Samsung One UI**（Android 13 / 14 / 15 / 16+）設計的原生 Kotlin + Jetpack Compose（Material You）背景管控與省電工具。
+專為 **Google Pixel（Tensor）**、**Xiaomi / POCO（HyperOS，如 POCO F7 Pro）**、**Samsung One UI** 及通用機型（**Android 5.0 / API 21 ～ Android 16+**）設計的原生 Kotlin + Jetpack Compose（Material You）背景管控與省電工具。
 
 ## 核心功能亮點
 1. **雙模式背景終止與深度強制停止並鎖定**

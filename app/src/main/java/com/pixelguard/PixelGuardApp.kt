@@ -96,17 +96,18 @@ class PixelGuardApp : Application() {
         super.onCreate()
         createNotificationChannels()
         container = AppContainer(this)
-        container.shizukuBridge.registerLifecycleListeners()
+        runCatching { container.shizukuBridge.registerLifecycleListeners() }
 
         appScope.launch {
-            container.repository.initializeDefaults()
+            runCatching { container.repository.initializeDefaults() }
         }
-        RuleScheduleWorker.schedulePeriodicCheck(this)
-        OtaCheckWorker.schedulePeriodicCheck(this)
+        runCatching { RuleScheduleWorker.schedulePeriodicCheck(this) }
+        runCatching { OtaCheckWorker.schedulePeriodicCheck(this) }
     }
 
     private fun createNotificationChannels() {
-        val nm = getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val autoChannel = NotificationChannel(
             CHANNEL_AUTOMATION,
             getString(R.string.channel_automation_name),
@@ -128,7 +129,9 @@ class PixelGuardApp : Application() {
         ).apply {
             description = getString(R.string.channel_ota_desc)
         }
-        nm.createNotificationChannels(listOf(autoChannel, shizukuChannel, otaChannel))
+        runCatching {
+            nm.createNotificationChannels(listOf(autoChannel, shizukuChannel, otaChannel))
+        }
     }
 
     companion object {

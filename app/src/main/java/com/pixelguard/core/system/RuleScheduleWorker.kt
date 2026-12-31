@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -19,6 +20,7 @@ import androidx.work.WorkerParameters
 import com.pixelguard.MainActivity
 import com.pixelguard.PixelGuardApp
 import com.pixelguard.R
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -32,30 +34,39 @@ class RuleScheduleWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? PixelGuardApp ?: return Result.success()
-        val repo = app.container.repository
-        repo.refreshShizuku()
+        return try {
+            val repo = app.container.repository
+            repo.refreshShizuku()
 
-        val triggerReason = inputData.getString(KEY_TRIGGER_REASON) ?: "PERIODIC"
-        if (triggerReason == "BOOT_COMPLETED" && !repo.shizukuState.value.isBinderAlive) {
-            postNotification(
-                channelId = PixelGuardApp.CHANNEL_SHIZUKU,
-                notificationId = NOTIF_ID_SHIZUKU,
-                title = "PixelGuard 提示：Shizuku 尚未重新啟動",
-                content = "裝置重開機後請至「無線偵錯」重新啟動 Shizuku，以恢復自動背景省電管控。"
-            )
-            return Result.success()
-        }
+            val triggerReason = inputData.getString(KEY_TRIGGER_REASON) ?: "PERIODIC"
+            if (triggerReason == "BOOT_COMPLETED" &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                !repo.shizukuState.value.isBinderAlive
+            ) {
+                postNotification(
+                    channelId = PixelGuardApp.CHANNEL_SHIZUKU,
+                    notificationId = NOTIF_ID_SHIZUKU,
+                    title = "PixelGuard 提示：Shizuku 尚未重新啟動",
+                    content = "裝置重開機後請重新啟動 Shizuku，以恢復自動背景省電管控。"
+                )
+                return Result.success()
+            }
 
-        val summaries = repo.evaluateAutomationRules()
-        if (summaries.isNotEmpty()) {
-            postNotification(
-                channelId = PixelGuardApp.CHANNEL_AUTOMATION,
-                notificationId = NOTIF_ID_AUTOMATION,
-                title = "PixelGuard 自動省電已執行",
-                content = summaries.joinToString("\n")
-            )
+            val summaries = repo.evaluateAutomationRules()
+            if (summaries.isNotEmpty()) {
+                postNotification(
+                    channelId = PixelGuardApp.CHANNEL_AUTOMATION,
+                    notificationId = NOTIF_ID_AUTOMATION,
+                    title = "PixelGuard 自動省電已執行",
+                    content = summaries.joinToString("\n")
+                )
+            }
+            Result.success()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            Result.success()
         }
-        return Result.success()
     }
 
     private fun postNotification(
@@ -64,7 +75,8 @@ class RuleScheduleWorker(
         title: String,
         content: String
     ) {
-        if (ContextCompat.checkSelfPermission(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
                 applicationContext,
                 Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
@@ -73,13 +85,15 @@ class RuleScheduleWorker(
         }
 
         val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
         val pi = PendingIntent.getActivity(
             applicationContext,
             notificationId,
             openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            piFlags
         )
 
         val notif = NotificationCompat.Builder(applicationContext, channelId)

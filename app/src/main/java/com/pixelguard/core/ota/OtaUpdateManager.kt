@@ -2,11 +2,14 @@ package com.pixelguard.core.ota
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.pixelguard.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -19,7 +22,7 @@ import java.security.MessageDigest
 
 /**
  * Handles online OTA release checking, streamed HTTPS APK download with progress callbacks,
- * SHA-256 integrity verification, and Android FileProvider package installation handoff.
+ * SHA-256 integrity verification, and Android 5.0+ FileProvider package installation handoff.
  */
 class OtaUpdateManager(private val context: Context) {
 
@@ -55,6 +58,8 @@ class OtaUpdateManager(private val context: Context) {
                 } else {
                     sawUnparseableResponse = true
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 lastError = t
             }
@@ -83,25 +88,28 @@ class OtaUpdateManager(private val context: Context) {
         otaDir.mkdirs()
         // Prune older temporary APKs before downloading
         otaDir.listFiles()?.forEach { old ->
-            if (old.isFile && old.name.endsWith(".apk")) old.delete()
+            if (old.isFile && (old.name.endsWith(".apk") || old.name.endsWith(".part"))) {
+                old.delete()
+            }
         }
 
         val safeName = release.apkFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val targetFile = File(otaDir, safeName)
         val tmpFile = File(otaDir, "$safeName.part")
 
+        var conn: HttpURLConnection? = null
         try {
             onState(OtaDownloadState.Downloading(0, 0L, release.apkSizeBytes))
-            val conn = openConnectionFollowingRedirects(release.apkUrl)
+            conn = openConnectionFollowingRedirects(release.apkUrl)
             val code = conn.responseCode
             if (code !in 200..299) {
-                conn.disconnect()
                 val err = OtaDownloadState.Failed("下載 APK 失敗（HTTP $code）")
                 onState(err)
                 return@withContext err
             }
 
-            val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
+            val serverLength = readContentLengthCompat(conn)
+            val totalBytes = serverLength.takeIf { it > 0L } ?: release.apkSizeBytes
             var downloaded = 0L
             var lastReportedPct = -1
 
@@ -126,7 +134,6 @@ class OtaUpdateManager(private val context: Context) {
                     output.flush()
                 }
             }
-            conn.disconnect()
 
             if (downloaded < 100_000L) {
                 tmpFile.delete()
@@ -156,17 +163,22 @@ class OtaUpdateManager(private val context: Context) {
             val ready = OtaDownloadState.ReadyToInstall(targetFile.absolutePath, release)
             onState(ready)
             ready
+        } catch (ce: CancellationException) {
+            tmpFile.delete()
+            throw ce
         } catch (t: Throwable) {
             tmpFile.delete()
             val err = OtaDownloadState.Failed("下載失敗：${t.message ?: t.javaClass.simpleName}")
             onState(err)
             err
+        } finally {
+            runCatching { conn?.disconnect() }
         }
     }
 
     /**
      * Hands the verified APK to Android's native PackageInstaller via FileProvider.
-     * If unknown-app-sources permission is not yet granted for PixelGuard, opens the permission page.
+     * Supports Android 5.0 (API 21) through Android 16+ cleanly.
      */
     fun launchApkInstaller(apkFilePath: String): Pair<Boolean, String> {
         val file = File(apkFilePath)
@@ -174,7 +186,7 @@ class OtaUpdateManager(private val context: Context) {
             return false to "找不到已下載的更新安裝檔，請重新下載"
         }
 
-        if (!context.packageManager.canRequestPackageInstalls()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
@@ -196,15 +208,50 @@ class OtaUpdateManager(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(installIntent)
+
+            // On Android 5.0-6.0 (API 21-23), explicitly grant URI permission to resolved installers
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                runCatching {
+                    val resolved = context.packageManager.queryIntentActivities(
+                        installIntent,
+                        PackageManager.MATCH_DEFAULT_ONLY
+                    )
+                    for (ri in resolved) {
+                        context.grantUriPermission(
+                            ri.activityInfo.packageName,
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                }
+            }
+
+            runCatching {
+                context.startActivity(installIntent)
+            }.onFailure {
+                @Suppress("DEPRECATION")
+                val legacyIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = uri
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(legacyIntent)
+            }
             true to "已開啟系統更新安裝程式"
         } catch (t: Throwable) {
             false to "無法啟動安裝程式：${t.message ?: t.javaClass.simpleName}"
         }
     }
 
+    private fun readContentLengthCompat(conn: HttpURLConnection): Long {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            return conn.contentLengthLong
+        }
+        return conn.getHeaderField("Content-Length")?.toLongOrNull() ?: conn.contentLength.toLong()
+    }
+
     private fun resolveOtaDirectory(): File {
-        val ext = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        val ext = runCatching { context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
         return if (ext != null) File(ext, "ota") else File(context.cacheDir, "ota")
     }
 

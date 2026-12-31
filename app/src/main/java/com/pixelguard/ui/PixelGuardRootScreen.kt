@@ -66,12 +66,18 @@ private data class NavTab(val label: String, val icon: ImageVector)
 @Composable
 fun PixelGuardRootScreen(
     viewModel: PixelGuardViewModel,
-    initialTab: Int = 0
+    requestedTab: Int = 0
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
-    var selectedTab by rememberSaveable { mutableIntStateOf(initialTab) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(requestedTab) }
+
+    LaunchedEffect(requestedTab) {
+        if (requestedTab in 0..3) {
+            selectedTab = requestedTab
+        }
+    }
 
     val tabs = remember {
         listOf(

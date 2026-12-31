@@ -14,7 +14,7 @@ object DumpsysParser {
     private val ALARM_STATS_PKG_REGEX = Regex("""^\s*u\d+a\d+:([a-zA-Z0-9._]+)\s+""")
     private val ALARM_WAKEUPS_REGEX = Regex("""(\d+)\s+wakeups""")
     private val WAKE_LOCK_PKG_REGEX = Regex("""(?:pkg=|WorkSource\{[^}]*\s)([a-zA-Z0-9._]+)""")
-    private val RESUMED_ACTIVITY_REGEX = Regex("""(?:topResumedActivity|mResumedActivity|ResumedActivity).*?\s([a-zA-Z0-9._]+)/[a-zA-Z0-9._$]+""")
+    private val RESUMED_ACTIVITY_REGEX = Regex("""(?:topResumedActivity|mResumedActivity|ResumedActivity|mFocusedActivity).*?\s([a-zA-Z0-9._]+)/[a-zA-Z0-9._$]+""")
 
     data class ProcessEntry(
         val packageName: String,
@@ -51,7 +51,8 @@ object DumpsysParser {
             }
 
             if (currentPkg != null) {
-                if (line.contains("cached=true") || line.contains("curProcState=16") ||
+                if (line.contains("cached=true") || line.contains("curProcState=14") ||
+                    line.contains("curProcState=15") || line.contains("curProcState=16") ||
                     line.contains("curProcState=17") || line.contains("curProcState=18") ||
                     line.contains("curProcState=19") || line.contains("CACHED_")
                 ) {

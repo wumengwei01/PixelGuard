@@ -160,18 +160,41 @@ fun DiagnosticsScreen(
                                 modifier = Modifier.padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = "${state.device.oemFamily.labelZh} 免電腦無線偵錯啟動步驟：",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text("1. 開啟「開發人員選項 → 無線偵錯」", style = MaterialTheme.typography.bodySmall)
-                                if (state.device.isHyperOsFamily) {
-                                    Text("2. HyperOS 請同步開啟「USB 偵錯（安全設定）」（需登入小米帳號）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                                    Text("3. 開啟 Shizuku 點擊「透過無線偵錯啟動」，完成後返回授權", style = MaterialTheme.typography.bodySmall)
-                                } else {
-                                    Text("2. 開啟 Shizuku App 點擊「透過無線偵錯啟動」", style = MaterialTheme.typography.bodySmall)
-                                    Text("3. 返回 PixelGuard 點擊「立即授權」即可免 Root 運作", style = MaterialTheme.typography.bodySmall)
+                                when {
+                                    state.device.sdkInt < 23 -> {
+                                        Text(
+                                            text = "Android 5.x 相容監控模式說明：",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text("• 已完整啟用電量、電流、機身溫度、RAM 監控與 OTA 線上更新", style = MaterialTheme.typography.bodySmall)
+                                        Text("• Shizuku 免 Root 特權服務官方需 Android 6.0 (API 23) 以上方可使用", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    state.device.sdkInt < 30 -> {
+                                        Text(
+                                            text = "${state.device.oemFamily.labelZh}（Android 6–10）Shizuku 啟動步驟：",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text("1. 開啟「開發人員選項 → USB 偵錯」並以傳輸線連接電腦", style = MaterialTheme.typography.bodySmall)
+                                        Text("2. 依照 Shizuku App 內指示執行 adb shell 指令啟動服務", style = MaterialTheme.typography.bodySmall)
+                                        Text("3. 返回 PixelGuard 點擊「立即授權」即可運作（部分進階 Standby 需 Android 9+）", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    else -> {
+                                        Text(
+                                            text = "${state.device.oemFamily.labelZh} 免電腦無線偵錯啟動步驟：",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text("1. 開啟「開發人員選項 → 無線偵錯」", style = MaterialTheme.typography.bodySmall)
+                                        if (state.device.isHyperOsFamily) {
+                                            Text("2. HyperOS 請同步開啟「USB 偵錯（安全設定）」（需登入小米帳號）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                            Text("3. 開啟 Shizuku 點擊「透過無線偵錯啟動」，完成後返回授權", style = MaterialTheme.typography.bodySmall)
+                                        } else {
+                                            Text("2. 開啟 Shizuku App 點擊「透過無線偵錯啟動」", style = MaterialTheme.typography.bodySmall)
+                                            Text("3. 返回 PixelGuard 點擊「立即授權」即可免 Root 運作", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -189,7 +212,7 @@ fun DiagnosticsScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = "偵測裝置：${state.device.model}（${state.device.chipLabel}）",
+                                text = "偵測裝置：${state.device.model}（${state.device.chipLabel} · ${state.device.androidVersionLabel}）",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )

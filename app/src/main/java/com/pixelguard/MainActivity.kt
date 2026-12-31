@@ -1,6 +1,7 @@
 package com.pixelguard
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -9,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.core.content.ContextCompat
 import com.pixelguard.core.system.OtaCheckWorker
 import com.pixelguard.ui.PixelGuardRootScreen
@@ -21,23 +23,35 @@ class MainActivity : ComponentActivity() {
         PixelGuardViewModel.Factory((application as PixelGuardApp).container.repository)
     }
 
+    private val requestedTab = mutableIntStateOf(0)
+
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* best effort */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
         requestNotificationPermissionIfNeeded()
 
-        val initialTab = if (intent?.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false) == true) 3 else 0
+        if (intent?.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false) == true) {
+            requestedTab.intValue = 3
+        }
 
         setContent {
             PixelGuardTheme {
                 PixelGuardRootScreen(
                     viewModel = viewModel,
-                    initialTab = initialTab
+                    requestedTab = requestedTab.intValue
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false)) {
+            requestedTab.intValue = 3
         }
     }
 

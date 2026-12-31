@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Shizuku AARs declare minSdk 23/24 but bytecode uses only API 1-11 + guarded API 33 calls;
+         guarded safely at runtime so PixelGuard installs and runs cleanly from Android 5.0 (API 21)+. -->
+    <uses-sdk tools:overrideLibrary="rikka.shizuku.api, rikka.shizuku.provider, rikka.shizuku.shared, rikka.shizuku.aidl" />
+
     <!-- Required to list and manage installed user/system packages for whitelist & background control -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -36,11 +40,13 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.PixelGuard">
+        android:theme="@style/Theme.PixelGuard"
+        tools:targetApi="s">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.PixelGuard">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -81,9 +87,10 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Pixel Quick Settings Tile for one-tap Smart Kill -->
+        <!-- Quick Settings Tile (enabled only on Android 7.0 / API 24+) -->
         <service
             android:name=".core.system.QuickKillTileService"
+            android:enabled="@bool/enable_qs_tile"
             android:exported="true"
             android:icon="@drawable/ic_tile_bolt"
             android:label="@string/qs_tile_label"

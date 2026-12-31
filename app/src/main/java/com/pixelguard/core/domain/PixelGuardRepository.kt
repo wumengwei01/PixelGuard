@@ -28,12 +28,15 @@ import com.pixelguard.core.ota.OtaDownloadState
 import com.pixelguard.core.ota.OtaReleaseInfo
 import com.pixelguard.core.ota.OtaUpdateManager
 import com.pixelguard.core.shizuku.PrivilegedExecutor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 
@@ -52,6 +55,9 @@ class PixelGuardRepository(
     val deviceProfile: DeviceProfile = telemetrySource.readDeviceProfile()
     val shizukuState: StateFlow<ShizukuConnectionState> = executor.connectionState
     val preferences: Flow<PixelGuardPreferences> = prefsRepo.preferences
+
+    private val scanMutex = Mutex()
+    private val otaDownloadMutex = Mutex()
 
     private val _batteryTelemetry = MutableStateFlow(telemetrySource.readBatteryTelemetry())
     val batteryTelemetry: StateFlow<BatteryTelemetry> = _batteryTelemetry.asStateFlow()
@@ -114,100 +120,110 @@ class PixelGuardRepository(
     }
 
     suspend fun refreshFullScan(recordSnapshot: Boolean = true): List<ManagedAppInfo> = withContext(Dispatchers.IO) {
-        _isScanning.value = true
-        try {
-            val battery = refreshBatteryOnly()
-            refreshMemoryOnly()
-            val installed = telemetrySource.getInstalledApps(includeSystem = false)
-            val policies = db.appPolicyDao().getAll().associateBy { it.packageName }
-            val runtimeMap = if (executor.connectionState.value.isReady) {
-                executor.scanRuntimeTelemetry()
-            } else {
-                emptyMap()
-            }
-            val topForeground = if (executor.connectionState.value.isReady) {
-                executor.getTopResumedPackage()
-            } else {
-                null
-            }
-
-            val merged = installed.map { meta ->
-                val policy = policies[meta.packageName]
-                val runtime = runtimeMap[meta.packageName]
-                val whitelist = safetyGuard.resolveWhitelistLevel(
-                    meta.packageName,
-                    policy?.userWhitelistOverride
-                )
-                val bucket = policy?.targetBucket
-                    ?.let { runCatching { StandbyBucket.valueOf(it) }.getOrNull() }
-                    ?: StandbyBucket.WORKING_SET
-
-                val procState = when {
-                    !executor.connectionState.value.isReady -> ProcessState.UNKNOWN
-                    runtime == null -> ProcessState.STOPPED
-                    else -> runtime.processState
+        scanMutex.withLock {
+            _isScanning.value = true
+            try {
+                val battery = refreshBatteryOnly()
+                refreshMemoryOnly()
+                val installed = telemetrySource.getInstalledApps(includeSystem = false)
+                val policies = runCatching { db.appPolicyDao().getAll() }
+                    .getOrDefault(emptyList())
+                    .associateBy { it.packageName }
+                val runtimeMap = if (executor.connectionState.value.isReady) {
+                    executor.scanRuntimeTelemetry()
+                } else {
+                    emptyMap()
+                }
+                val topForeground = if (executor.connectionState.value.isReady) {
+                    executor.getTopResumedPackage()
+                } else {
+                    null
                 }
 
-                val note = buildString {
-                    when {
-                        meta.packageName == topForeground -> append("目前前景使用中")
-                        policy?.isDeepLocked == true && procState == ProcessState.STOPPED ->
-                            append("已深度強停並鎖定背景與 WakeLock")
-                        runtime?.hasPartialWakeLock == true -> append("持有 Partial WakeLock")
-                        (runtime?.runningServicesCount ?: 0) > 0 ->
-                            append("${runtime?.runningServicesCount} 個活躍背景服務")
-                        procState == ProcessState.CACHED_FROZEN ->
-                            append("Pixel Cached Apps Freezer 已凍結")
-                        procState == ProcessState.STOPPED -> append("目前未執行")
-                        else -> append("待 Shizuku 掃描背景狀態")
+                val merged = installed.map { meta ->
+                    val policy = policies[meta.packageName]
+                    val runtime = runtimeMap[meta.packageName]
+                    val whitelist = safetyGuard.resolveWhitelistLevel(
+                        meta.packageName,
+                        policy?.userWhitelistOverride
+                    )
+                    val bucket = policy?.targetBucket
+                        ?.let { runCatching { StandbyBucket.valueOf(it) }.getOrNull() }
+                        ?: StandbyBucket.WORKING_SET
+
+                    val procState = when {
+                        !executor.connectionState.value.isReady -> ProcessState.UNKNOWN
+                        runtime == null -> ProcessState.STOPPED
+                        else -> runtime.processState
+                    }
+
+                    val note = buildString {
+                        when {
+                            meta.packageName == topForeground -> append("目前前景使用中")
+                            policy?.isDeepLocked == true && procState == ProcessState.STOPPED ->
+                                append("已深度強停並鎖定背景與 WakeLock")
+                            runtime?.hasPartialWakeLock == true -> append("持有 Partial WakeLock")
+                            (runtime?.runningServicesCount ?: 0) > 0 ->
+                                append("${runtime?.runningServicesCount} 個活躍背景服務")
+                            procState == ProcessState.CACHED_FROZEN ->
+                                append("系統快取凍結中")
+                            procState == ProcessState.STOPPED -> append("目前未執行")
+                            else -> append("待 Shizuku 掃描背景狀態")
+                        }
+                    }
+
+                    ManagedAppInfo(
+                        packageName = meta.packageName,
+                        appName = meta.appName,
+                        category = meta.category,
+                        isSystemApp = meta.isSystemApp,
+                        processState = procState,
+                        isFrozenByOs = runtime?.isFrozen == true,
+                        hasActiveWakeLock = runtime?.hasPartialWakeLock == true,
+                        alarmWakeupCount = runtime?.alarmWakeups ?: 0,
+                        backgroundRestricted = policy?.bgRestricted == true,
+                        wakeLockRestricted = policy?.wakeLockRestricted == true,
+                        isDeepLocked = policy?.isDeepLocked == true,
+                        standbyBucket = bucket,
+                        whitelistLevel = whitelist,
+                        isForeground = meta.packageName == topForeground,
+                        statusNote = note
+                    )
+                }.sortedWith(
+                    compareByDescending<ManagedAppInfo> { it.drainScore }
+                        .thenBy { it.appName.lowercase() }
+                )
+
+                _managedApps.value = merged
+
+                if (recordSnapshot) {
+                    runCatching {
+                        val activeBgCount = merged.count {
+                            it.processState == ProcessState.RUNNING_BACKGROUND && !it.isProtected
+                        }
+                        val dischargeMa = if (battery.isCharging) 0 else kotlin.math.abs(battery.currentNowMa)
+                        db.powerSnapshotDao().insert(
+                            PowerSnapshotEntity(
+                                timestampMs = battery.timestampMs,
+                                batteryLevel = battery.levelPercent,
+                                dischargeMa = dischargeMa,
+                                temperatureC = battery.temperatureC,
+                                activeBgCount = activeBgCount
+                            )
+                        )
+                        val cutoff = System.currentTimeMillis() - 48L * 60 * 60 * 1000
+                        db.powerSnapshotDao().pruneOlderThan(cutoff)
                     }
                 }
 
-                ManagedAppInfo(
-                    packageName = meta.packageName,
-                    appName = meta.appName,
-                    category = meta.category,
-                    isSystemApp = meta.isSystemApp,
-                    processState = procState,
-                    isFrozenByOs = runtime?.isFrozen == true,
-                    hasActiveWakeLock = runtime?.hasPartialWakeLock == true,
-                    alarmWakeupCount = runtime?.alarmWakeups ?: 0,
-                    backgroundRestricted = policy?.bgRestricted == true,
-                    wakeLockRestricted = policy?.wakeLockRestricted == true,
-                    isDeepLocked = policy?.isDeepLocked == true,
-                    standbyBucket = bucket,
-                    whitelistLevel = whitelist,
-                    isForeground = meta.packageName == topForeground,
-                    statusNote = note
-                )
-            }.sortedWith(
-                compareByDescending<ManagedAppInfo> { it.drainScore }
-                    .thenBy { it.appName.lowercase() }
-            )
-
-            _managedApps.value = merged
-
-            if (recordSnapshot) {
-                val activeBgCount = merged.count {
-                    it.processState == ProcessState.RUNNING_BACKGROUND && !it.isProtected
-                }
-                val dischargeMa = if (battery.isCharging) 0 else kotlin.math.abs(battery.currentNowMa)
-                db.powerSnapshotDao().insert(
-                    PowerSnapshotEntity(
-                        timestampMs = battery.timestampMs,
-                        batteryLevel = battery.levelPercent,
-                        dischargeMa = dischargeMa,
-                        temperatureC = battery.temperatureC,
-                        activeBgCount = activeBgCount
-                    )
-                )
-                val cutoff = System.currentTimeMillis() - 48L * 60 * 60 * 1000
-                db.powerSnapshotDao().pruneOlderThan(cutoff)
+                merged
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _managedApps.value
+            } finally {
+                _isScanning.value = false
             }
-
-            merged
-        } finally {
-            _isScanning.value = false
         }
     }
 
@@ -525,25 +541,32 @@ class PixelGuardRepository(
     }
 
     suspend fun downloadAndInstallOta(release: OtaReleaseInfo): String = withContext(Dispatchers.IO) {
-        val state = otaManager.downloadAndVerifyApk(release) { progress ->
-            _otaDownloadState.value = progress
+        if (!otaDownloadMutex.tryLock()) {
+            return@withContext "更新檔正在下載中，請稍候..."
         }
-        when (state) {
-            is OtaDownloadState.ReadyToInstall -> {
-                recordAudit(
-                    AuditSource.SYSTEM,
-                    "OTA 更新檔 v${release.versionName} 下載並校驗完成",
-                    release.apkFileName,
-                    true
-                )
-                val (_, installMsg) = otaManager.launchApkInstaller(state.filePath)
-                installMsg
+        try {
+            val state = otaManager.downloadAndVerifyApk(release) { progress ->
+                _otaDownloadState.value = progress
             }
-            is OtaDownloadState.Failed -> {
-                recordAudit(AuditSource.SYSTEM, "OTA 下載失敗：${state.message}", release.apkUrl, false)
-                state.message
+            when (state) {
+                is OtaDownloadState.ReadyToInstall -> {
+                    recordAudit(
+                        AuditSource.SYSTEM,
+                        "OTA 更新檔 v${release.versionName} 下載並校驗完成",
+                        release.apkFileName,
+                        true
+                    )
+                    val (_, installMsg) = otaManager.launchApkInstaller(state.filePath)
+                    installMsg
+                }
+                is OtaDownloadState.Failed -> {
+                    recordAudit(AuditSource.SYSTEM, "OTA 下載失敗：${state.message}", release.apkUrl, false)
+                    state.message
+                }
+                else -> "下載已結束"
             }
-            else -> "下載已結束"
+        } finally {
+            otaDownloadMutex.unlock()
         }
     }
 
@@ -556,18 +579,29 @@ class PixelGuardRepository(
     suspend fun setAutoCheckOtaEnabled(enabled: Boolean) = prefsRepo.setAutoCheckOtaEnabled(enabled)
 
     suspend fun clearAuditLogs() = withContext(Dispatchers.IO) {
-        db.actionAuditDao().clearAll()
+        runCatching { db.actionAuditDao().clearAll() }
     }
 
     fun getCapabilityChecks(): List<CapabilityCheck> {
         val ready = executor.connectionState.value.isReady
+        val sdk = deviceProfile.sdkInt
+        val bgOpDesc = when {
+            sdk >= 28 -> "RUN_ANY_IN_BACKGROUND 與 WAKE_LOCK 管控"
+            sdk >= 24 -> "RUN_IN_BACKGROUND（Android 7–8）與 WAKE_LOCK 管控"
+            else -> "WAKE_LOCK AppOps 管控（背景鎖需 Android 7+）"
+        }
+        val standbyDesc = if (sdk >= 28) {
+            "App Standby Buckets 五級待機調度"
+        } else {
+            "App Standby Buckets（需 Android 9+，本機自動略過）"
+        }
         return listOf(
             CapabilityCheck("FORCE_STOP_PACKAGES", "IActivityManager 雙軌強制停止 + am fallback", ready),
             CapabilityCheck("KILL_BG & TRIM_MEMORY", "am kill-all + send-trim-memory 釋放記憶體", ready),
-            CapabilityCheck("UPDATE_APP_OPS_STATS", "RUN_ANY_IN_BACKGROUND 與 WAKE_LOCK 管控", ready),
-            CapabilityCheck("CHANGE_APP_IDLE_STATE", "App Standby Buckets 五級待機調度", ready),
+            CapabilityCheck("UPDATE_APP_OPS_STATS", bgOpDesc, ready),
+            CapabilityCheck("CHANGE_APP_IDLE_STATE", standbyDesc, ready && sdk >= 28),
             CapabilityCheck("WRITE_SECURE_SETTINGS", "低電量聯動系統省電模式與 60Hz 更新率", ready),
-            CapabilityCheck("BATTERY & MEMORY API", "Pixel 即時電流、溫度、RAM 與 zRAM 遙測", true)
+            CapabilityCheck("BATTERY & MEMORY API", "Android 5.0+ 即時電流、溫度、RAM 與 zRAM 遙測", true)
         )
     }
 
@@ -577,14 +611,16 @@ class PixelGuardRepository(
         commandPreview: String,
         success: Boolean
     ) {
-        db.actionAuditDao().insert(
-            ActionAuditEntity(
-                timestampMs = System.currentTimeMillis(),
-                source = source.name,
-                summary = summary,
-                commandPreview = commandPreview,
-                success = success
+        runCatching {
+            db.actionAuditDao().insert(
+                ActionAuditEntity(
+                    timestampMs = System.currentTimeMillis(),
+                    source = source.name,
+                    summary = summary,
+                    commandPreview = commandPreview,
+                    success = success
+                )
             )
-        )
+        }
     }
 }

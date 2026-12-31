@@ -11,17 +11,19 @@ import android.content.Intent
 class PowerEventReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-        when (action) {
-            Intent.ACTION_BOOT_COMPLETED -> {
-                RuleScheduleWorker.schedulePeriodicCheck(context)
-                OtaCheckWorker.schedulePeriodicCheck(context)
-                RuleScheduleWorker.enqueueImmediateEvaluation(context, "BOOT_COMPLETED")
-            }
-            Intent.ACTION_POWER_CONNECTED,
-            Intent.ACTION_POWER_DISCONNECTED,
-            Intent.ACTION_BATTERY_LOW,
-            Intent.ACTION_BATTERY_OKAY -> {
-                RuleScheduleWorker.enqueueImmediateEvaluation(context, action)
+        runCatching {
+            when (action) {
+                Intent.ACTION_BOOT_COMPLETED -> {
+                    RuleScheduleWorker.schedulePeriodicCheck(context)
+                    OtaCheckWorker.schedulePeriodicCheck(context)
+                    RuleScheduleWorker.enqueueImmediateEvaluation(context, "BOOT_COMPLETED")
+                }
+                Intent.ACTION_POWER_CONNECTED,
+                Intent.ACTION_POWER_DISCONNECTED,
+                Intent.ACTION_BATTERY_LOW,
+                Intent.ACTION_BATTERY_OKAY -> {
+                    RuleScheduleWorker.enqueueImmediateEvaluation(context, action)
+                }
             }
         }
     }

@@ -29,18 +29,26 @@ data class InstalledAppMeta(
  */
 class DeviceTelemetrySource(private val context: Context) {
 
-    fun readDeviceProfile(): DeviceProfile = DeviceProfile.detect(
-        manufacturer = Build.MANUFACTURER.orEmpty(),
-        brand = Build.BRAND.orEmpty(),
-        model = Build.MODEL.orEmpty(),
-        socModel = Build.SOC_MODEL.orEmpty()
-    )
+    fun readDeviceProfile(): DeviceProfile {
+        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Build.SOC_MODEL.orEmpty()
+        } else {
+            Build.HARDWARE.orEmpty()
+        }
+        return DeviceProfile.detect(
+            manufacturer = Build.MANUFACTURER.orEmpty(),
+            brand = Build.BRAND.orEmpty(),
+            model = Build.MODEL.orEmpty(),
+            socModel = soc,
+            sdkInt = Build.VERSION.SDK_INT,
+            androidRelease = Build.VERSION.RELEASE.orEmpty()
+        )
+    }
 
     fun readBatteryTelemetry(): BatteryTelemetry {
-        val batteryIntent = context.registerReceiver(
-            null,
-            IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-        )
+        val batteryIntent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
 
         val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
@@ -53,32 +61,38 @@ class DeviceTelemetrySource(private val context: Context) {
         val voltageMv = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 3900)
             ?.takeIf { it > 0 } ?: 3900
         val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 320) ?: 320
-        val tempC = tempTenths / 10f
+        val tempC = (tempTenths / 10f).coerceIn(-20f, 95f)
 
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        val rawMicroAmps = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
-        // Normalize Pixel microamps (typically +-100,000..+-3,000,000 uA) to mA
-        val currentMa = if (kotlin.math.abs(rawMicroAmps) > 10_000) {
-            rawMicroAmps / 1000
-        } else {
-            rawMicroAmps
-        }
+        val rawCurrent = runCatching {
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
+        }.getOrDefault(0)
+        // Guard against Android 5-7 fuel-gauge sentinel Int.MIN_VALUE and normalize uA -> mA
+        val currentMa = normalizeBatteryCurrentMa(rawCurrent)
 
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val thermalSeverity = when (pm?.currentThermalStatus) {
-            PowerManager.THERMAL_STATUS_LIGHT -> ThermalSeverity.LIGHT
-            PowerManager.THERMAL_STATUS_MODERATE -> ThermalSeverity.MODERATE
-            PowerManager.THERMAL_STATUS_SEVERE -> ThermalSeverity.SEVERE
-            PowerManager.THERMAL_STATUS_CRITICAL,
-            PowerManager.THERMAL_STATUS_EMERGENCY,
-            PowerManager.THERMAL_STATUS_SHUTDOWN -> ThermalSeverity.CRITICAL
-            else -> ThermalSeverity.NONE
+        val thermalSeverity = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when (runCatching { pm?.currentThermalStatus }.getOrNull()) {
+                PowerManager.THERMAL_STATUS_LIGHT -> ThermalSeverity.LIGHT
+                PowerManager.THERMAL_STATUS_MODERATE -> ThermalSeverity.MODERATE
+                PowerManager.THERMAL_STATUS_SEVERE -> ThermalSeverity.SEVERE
+                PowerManager.THERMAL_STATUS_CRITICAL,
+                PowerManager.THERMAL_STATUS_EMERGENCY,
+                PowerManager.THERMAL_STATUS_SHUTDOWN -> ThermalSeverity.CRITICAL
+                else -> inferThermalSeverityFromTemp(tempC)
+            }
+        } else {
+            inferThermalSeverityFromTemp(tempC)
         }
 
-        val headroom = runCatching {
-            val value = pm?.getThermalHeadroom(10) ?: Float.NaN
-            if (value.isNaN()) null else value
-        }.getOrNull()
+        val headroom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val value = pm?.getThermalHeadroom(10) ?: Float.NaN
+                if (value.isNaN()) null else value
+            }.getOrNull()
+        } else {
+            null
+        }
 
         return BatteryTelemetry(
             levelPercent = pct.coerceIn(0, 100),
@@ -88,7 +102,7 @@ class DeviceTelemetrySource(private val context: Context) {
             temperatureC = tempC,
             thermalSeverity = thermalSeverity,
             thermalHeadroom = headroom,
-            isPowerSaveMode = pm?.isPowerSaveMode == true,
+            isPowerSaveMode = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false),
             timestampMs = System.currentTimeMillis()
         )
     }
@@ -96,7 +110,7 @@ class DeviceTelemetrySource(private val context: Context) {
     fun readMemoryTelemetry(procMemInfoOverride: String? = null): MemoryTelemetry {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val info = ActivityManager.MemoryInfo()
-        am?.getMemoryInfo(info)
+        runCatching { am?.getMemoryInfo(info) }
 
         val rawProc = procMemInfoOverride?.takeIf { it.isNotBlank() }
             ?: runCatching { File("/proc/meminfo").readText() }.getOrDefault("")
@@ -126,7 +140,8 @@ class DeviceTelemetrySource(private val context: Context) {
 
     fun getInstalledApps(includeSystem: Boolean = false): List<InstalledAppMeta> {
         val pm = context.packageManager
-        val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        // Avoid GET_META_DATA to prevent Binder TransactionTooLargeException on devices with many apps
+        val apps = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
         return apps.mapNotNull { info ->
             val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             val isUpdatedSys = (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
@@ -134,11 +149,16 @@ class DeviceTelemetrySource(private val context: Context) {
 
             val label = runCatching { pm.getApplicationLabel(info).toString() }
                 .getOrDefault(info.packageName)
+            val appCategory = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                info.category
+            } else {
+                -1
+            }
             InstalledAppMeta(
                 packageName = info.packageName,
                 appName = label,
                 isSystemApp = isSys && !isUpdatedSys,
-                category = classifyApp(info.packageName, info.category)
+                category = classifyApp(info.packageName, appCategory)
             )
         }.sortedBy { it.appName.lowercase() }
     }
@@ -152,8 +172,14 @@ class DeviceTelemetrySource(private val context: Context) {
 
     fun detectDefaultDialerPackage(): String? {
         return runCatching {
-            val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-            tm?.defaultDialerPackage
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+                tm?.defaultDialerPackage
+            } else {
+                val dialIntent = Intent(Intent.ACTION_DIAL)
+                context.packageManager.resolveActivity(dialIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                    ?.activityInfo?.packageName
+            }
         }.getOrNull()
     }
 
@@ -167,6 +193,26 @@ class DeviceTelemetrySource(private val context: Context) {
 
     companion object {
         private val MEMINFO_LINE_REGEX = Regex("""^([A-Za-z0-9_()]+):\s+(\d+)\s*kB""")
+        // Constants matching ApplicationInfo.CATEGORY_* (API 26+) so classifyApp stays safe on API 21-25
+        private const val CAT_GAME = 0
+        private const val CAT_AUDIO = 1
+        private const val CAT_VIDEO = 2
+        private const val CAT_SOCIAL = 4
+        private const val CAT_MAPS = 6
+
+        fun normalizeBatteryCurrentMa(rawValue: Int): Int {
+            if (rawValue == Int.MIN_VALUE || rawValue == Int.MAX_VALUE) return 0
+            val ma = if (kotlin.math.abs(rawValue) > 10_000) rawValue / 1000 else rawValue
+            return ma.coerceIn(-15_000, 15_000)
+        }
+
+        fun inferThermalSeverityFromTemp(tempC: Float): ThermalSeverity = when {
+            tempC >= 46.0f -> ThermalSeverity.CRITICAL
+            tempC >= 43.0f -> ThermalSeverity.SEVERE
+            tempC >= 40.0f -> ThermalSeverity.MODERATE
+            tempC >= 38.0f -> ThermalSeverity.LIGHT
+            else -> ThermalSeverity.NONE
+        }
 
         fun parseProcMemInfoKb(raw: String): Map<String, Long> {
             val map = mutableMapOf<String, Long>()
@@ -196,11 +242,10 @@ class DeviceTelemetrySource(private val context: Context) {
                     pkg.contains("cathay") || pkg.contains("ctbc") || pkg.contains("esun") ||
                     pkg.contains("richart") || pkg.contains("fubon") || pkg.contains("authenticator") -> "金融/驗證"
                 pkg.contains("deskclock") || pkg.contains("calendar") || pkg.contains("alarm") -> "系統工具"
-                androidCategory == ApplicationInfo.CATEGORY_SOCIAL -> "社群"
-                androidCategory == ApplicationInfo.CATEGORY_VIDEO ||
-                    androidCategory == ApplicationInfo.CATEGORY_AUDIO -> "影音"
-                androidCategory == ApplicationInfo.CATEGORY_MAPS -> "導航"
-                androidCategory == ApplicationInfo.CATEGORY_GAME -> "遊戲"
+                androidCategory == CAT_SOCIAL -> "社群"
+                androidCategory == CAT_VIDEO || androidCategory == CAT_AUDIO -> "影音"
+                androidCategory == CAT_MAPS -> "導航"
+                androidCategory == CAT_GAME -> "遊戲"
                 else -> "一般應用"
             }
         }

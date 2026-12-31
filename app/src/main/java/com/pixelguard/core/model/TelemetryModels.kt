@@ -86,17 +86,24 @@ data class DeviceProfile(
     val model: String = "Android",
     val socModel: String = "",
     val oemFamily: OemFamily = OemFamily.GENERIC,
-    val chipLabel: String = "SoC"
+    val chipLabel: String = "SoC",
+    val sdkInt: Int = 35,
+    val androidRelease: String = ""
 ) {
     val isHyperOsFamily: Boolean
         get() = oemFamily == OemFamily.XIAOMI_HYPEROS
+
+    val androidVersionLabel: String
+        get() = if (androidRelease.isNotBlank()) "Android $androidRelease (API $sdkInt)" else "API $sdkInt"
 
     companion object {
         fun detect(
             manufacturer: String,
             brand: String,
             model: String,
-            socModel: String
+            socModel: String,
+            sdkInt: Int = 35,
+            androidRelease: String = ""
         ): DeviceProfile {
             val mfr = manufacturer.trim().lowercase()
             val brd = brand.trim().lowercase()
@@ -135,7 +142,9 @@ data class DeviceProfile(
                 model = mdl.ifBlank { "Android" },
                 socModel = soc,
                 oemFamily = oem,
-                chipLabel = chip
+                chipLabel = chip,
+                sdkInt = sdkInt,
+                androidRelease = androidRelease.trim()
             )
         }
     }

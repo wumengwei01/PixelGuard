@@ -4,7 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.RemoteException
 import com.pixelguard.BuildConfig
 import com.pixelguard.core.model.ExecTrack
 import com.pixelguard.core.model.PackageRuntimeTelemetry
@@ -12,21 +15,26 @@ import com.pixelguard.core.model.PrivilegedCommandResult
 import com.pixelguard.core.model.ShizukuConnectionState
 import com.pixelguard.core.model.StandbyBucket
 import com.pixelguard.shizuku.IPixelGuardService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 
 /**
- * Manages Shizuku binder lifecycle, runtime permission checks, and remote UserService IPC.
+ * Manages Shizuku binder lifecycle, runtime permission checks, and remote UserService IPC
+ * with automatic DeadObjectException recovery and bounded IPC timeouts.
  */
 class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
 
     companion object {
         const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
         private const val REQUEST_CODE_SHIZUKU = 2026
+        private const val IPC_TIMEOUT_MS = 12_000L
+        private const val UNSUPPORTED_API = "UNSUPPORTED_API"
     }
 
     private val _connectionState = MutableStateFlow(ShizukuConnectionState())
@@ -35,6 +43,7 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
     @Volatile
     private var remoteService: IPixelGuardService? = null
 
+    private val lock = Any()
     private var listenersRegistered = false
 
     private val userServiceArgs by lazy {
@@ -49,9 +58,10 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            if (service != null && service.pingBinder()) {
+            if (service != null && runCatching { service.pingBinder() }.getOrDefault(false)) {
                 val aidl = IPixelGuardService.Stub.asInterface(service)
                 remoteService = aidl
+                lastBindError = null
                 val uid = runCatching { aidl.uid }.getOrDefault(-1)
                 _connectionState.value = _connectionState.value.copy(
                     isInstalled = true,
@@ -68,7 +78,7 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
             remoteService = null
             _connectionState.value = _connectionState.value.copy(
                 isUserServiceBound = false,
-                statusMessage = "Shizuku 特權服務已中斷"
+                statusMessage = "Shizuku 特權服務已中斷，正在嘗試重連..."
             )
         }
     }
@@ -79,13 +89,14 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         remoteService = null
+        lastBindAttemptMs = 0L
         _connectionState.value = ShizukuConnectionState(
             isInstalled = isShizukuInstalled(),
             isBinderAlive = false,
             isPermissionGranted = false,
             isUserServiceBound = false,
             serverUid = -1,
-            statusMessage = "Shizuku 服務已停止（若剛重開機請重新啟動無線偵錯）"
+            statusMessage = "Shizuku 服務已停止（請重新啟動 Shizuku 服務）"
         )
     }
 
@@ -100,21 +111,27 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
         }
 
     fun registerLifecycleListeners() {
-        if (listenersRegistered) return
-        listenersRegistered = true
-        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
-        Shizuku.addBinderDeadListener(binderDeadListener)
-        Shizuku.addRequestPermissionResultListener(permissionResultListener)
+        synchronized(lock) {
+            if (listenersRegistered) return
+            listenersRegistered = true
+        }
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+            Shizuku.addBinderDeadListener(binderDeadListener)
+            Shizuku.addRequestPermissionResultListener(permissionResultListener)
+        }
         refreshConnectionState()
     }
 
     fun unregisterLifecycleListeners() {
-        if (!listenersRegistered) return
-        listenersRegistered = false
-        Shizuku.removeBinderReceivedListener(binderReceivedListener)
-        Shizuku.removeBinderDeadListener(binderDeadListener)
-        Shizuku.removeRequestPermissionResultListener(permissionResultListener)
+        synchronized(lock) {
+            if (!listenersRegistered) return
+            listenersRegistered = false
+        }
         runCatching {
+            Shizuku.removeBinderReceivedListener(binderReceivedListener)
+            Shizuku.removeBinderDeadListener(binderDeadListener)
+            Shizuku.removeRequestPermissionResultListener(permissionResultListener)
             if (Shizuku.pingBinder()) {
                 Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
             }
@@ -135,14 +152,22 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
         if (!alive) {
             remoteService = null
             lastBindAttemptMs = 0L
+            val hint = when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.M ->
+                    "目前為 Android 5.x 相容監控模式（Shizuku 免 Root 服務需 Android 6.0+）"
+                installed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                    "Shizuku 尚未啟動（請在 Shizuku 內以無線偵錯啟動並確認「正在執行」）"
+                installed ->
+                    "Shizuku 尚未啟動（Android 6–10 請以電腦 ADB 指令或 Root 啟動 Shizuku）"
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                    "尚未偵測到 Shizuku 服務（請安裝 Shizuku 並以無線偵錯啟動）"
+                else ->
+                    "尚未偵測到 Shizuku 服務（請安裝 Shizuku 並以電腦 ADB 指令啟動）"
+            }
             _connectionState.value = ShizukuConnectionState(
                 isInstalled = installed,
                 isBinderAlive = false,
-                statusMessage = if (installed) {
-                    "Shizuku 尚未啟動（請在 Shizuku 內確認顯示「Shizuku 正在執行」）"
-                } else {
-                    "尚未偵測到 Shizuku 服務（請安裝 Shizuku 並以無線偵錯啟動）"
-                }
+                statusMessage = hint
             )
             return
         }
@@ -152,15 +177,16 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
         }.getOrDefault(false)
 
         if (granted) {
-            val bound = remoteService?.asBinder()?.pingBinder() == true
+            val bound = runCatching { remoteService?.asBinder()?.pingBinder() == true }.getOrDefault(false)
             if (!bound) {
+                remoteService = null
                 val now = System.currentTimeMillis()
                 if (now - lastBindAttemptMs > 4_000L) {
                     lastBindAttemptMs = now
                     bindRemoteUserService()
                 }
             }
-            val boundNow = remoteService?.asBinder()?.pingBinder() == true
+            val boundNow = runCatching { remoteService?.asBinder()?.pingBinder() == true }.getOrDefault(false)
             val uid = if (boundNow) {
                 runCatching { remoteService?.uid ?: -1 }.getOrDefault(-1)
             } else {
@@ -215,11 +241,13 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
     }
 
     private fun bindRemoteUserService() {
-        runCatching {
-            lastBindError = null
-            Shizuku.bindUserService(userServiceArgs, serviceConnection)
-        }.onFailure { err ->
-            lastBindError = err.message ?: err.javaClass.simpleName
+        synchronized(lock) {
+            runCatching {
+                lastBindError = null
+                Shizuku.bindUserService(userServiceArgs, serviceConnection)
+            }.onFailure { err ->
+                lastBindError = err.message ?: err.javaClass.simpleName
+            }
         }
     }
 
@@ -235,18 +263,46 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
         crossinline block: (IPixelGuardService) -> T
     ): T = withContext(Dispatchers.IO) {
         val svc = remoteService
-        if (svc == null || !svc.asBinder().pingBinder()) {
+        val alive = svc != null && runCatching { svc.asBinder().pingBinder() }.getOrDefault(false)
+        if (!alive) {
+            if (svc != null) {
+                remoteService = null
+                refreshConnectionState()
+            }
             return@withContext fallback
         }
-        runCatching { block(svc) }.getOrDefault(fallback)
+        val result = withTimeoutOrNull(IPC_TIMEOUT_MS) {
+            try {
+                block(svc!!)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: DeadObjectException) {
+                remoteService = null
+                refreshConnectionState()
+                fallback
+            } catch (e: RemoteException) {
+                remoteService = null
+                refreshConnectionState()
+                fallback
+            } catch (_: Throwable) {
+                fallback
+            }
+        }
+        result ?: fallback
     }
 
     private fun parseExecResult(raw: String): PrivilegedCommandResult {
         return when {
             raw == "BINDER_OK" -> PrivilegedCommandResult(true, ExecTrack.BINDER, raw)
             raw == "SHELL_OK" -> PrivilegedCommandResult(true, ExecTrack.SHELL_FALLBACK, raw)
+            raw == UNSUPPORTED_API -> PrivilegedCommandResult(
+                success = false,
+                track = ExecTrack.SKIPPED,
+                rawOutput = raw,
+                errorMessage = "此系統版本不支援該項進階限制（需較新 Android 版本）"
+            )
             raw.startsWith("ERR:") -> PrivilegedCommandResult(false, ExecTrack.FAILED, raw, raw.removePrefix("ERR:"))
-            raw.isEmpty() -> PrivilegedCommandResult(false, ExecTrack.FAILED, "", "Shizuku UserService 未連線")
+            raw.isEmpty() -> PrivilegedCommandResult(false, ExecTrack.FAILED, "", "Shizuku UserService 未連線或逾時")
             else -> PrivilegedCommandResult(true, ExecTrack.SHELL_FALLBACK, raw)
         }
     }

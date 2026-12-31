@@ -1,22 +1,26 @@
 package com.pixelguard.core.shizuku
 
 import android.annotation.SuppressLint
+import android.os.Build
 import android.os.IBinder
 import android.os.Process
 import androidx.annotation.Keep
 import com.pixelguard.shizuku.IPixelGuardService
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
 /**
  * Remote privileged service executed inside Shizuku's UID 2000 (ADB Shell) or UID 0 process.
  *
- * Dual-Track Execution Architecture:
- *  - Track 1 (Fast Path): Direct system Binder invocation via reflection.
- *  - Track 2 (Resilient Fallback): Safe ProcessBuilder invocation of AOSP `am`/`cmd`/`settings` CLI
- *    so Android 15/16/17 QPR hidden API signature changes never break functionality.
+ * Dual-Track Execution Architecture (Android 5.0 / API 21 through Android 16+):
+ *  - Track 1 (Fast Path): Direct system Binder invocation via reflection (both `IActivityManager$Stub`
+ *    on API 26+ and `ActivityManagerNative` on API 21-25).
+ *  - Track 2 (Resilient Fallback): Safe ProcessBuilder invocation with a real watchdog timeout
+ *    that works identically on API 21-35+ without deadlocking on hung stdout pipes.
  */
 @Keep
 class PixelGuardUserService : IPixelGuardService.Stub() {
@@ -24,12 +28,26 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
     companion object {
         private val VALID_PACKAGE_REGEX = Regex("^[a-zA-Z0-9._]{2,128}$")
         private val VALID_BUCKETS = setOf("active", "working_set", "frequent", "rare", "restricted")
-        private val VALID_TRIM_LEVELS = setOf("HIDDEN", "RUNNING_MODERATE", "BACKGROUND", "RUNNING_LOW", "MODERATE", "RUNNING_CRITICAL", "COMPLETE")
+        private val VALID_TRIM_LEVELS = setOf(
+            "HIDDEN",
+            "RUNNING_MODERATE",
+            "BACKGROUND",
+            "RUNNING_LOW",
+            "MODERATE",
+            "RUNNING_CRITICAL",
+            "COMPLETE"
+        )
         private const val MAX_IPC_CHARS = 180_000
         private const val CMD_TIMEOUT_SECONDS = 8L
+        private const val UNSUPPORTED_API = "UNSUPPORTED_API"
+
+        private val watchdogExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "pg-cmd-watchdog").apply { isDaemon = true }
+        }
     }
 
     override fun destroy() {
+        runCatching { watchdogExecutor.shutdownNow() }
         exitProcess(0)
     }
 
@@ -40,42 +58,50 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
         if (tryBinderForceStop(pkg, userId)) {
             return "BINDER_OK"
         }
-        val (code, output) = runCommand(listOf("am", "force-stop", "--user", userId.toString(), pkg))
-        return if (code == 0) "SHELL_OK" else "ERR:$code:$output"
+        return runForceStopShell(pkg, userId)
     }
 
     override fun setBackgroundRestricted(packageName: String?, userId: Int, restricted: Boolean): String {
         val pkg = validatePackage(packageName) ?: return "ERR:INVALID_PACKAGE"
         val mode = if (restricted) "ignore" else "allow"
-        val (codeAny, outAny) = runCommand(
-            listOf("cmd", "appops", "set", "--user", userId.toString(), pkg, "RUN_ANY_IN_BACKGROUND", mode)
-        )
-        // Best-effort legacy op sync (Android 7/8 compatibility)
-        runCommand(
-            listOf("cmd", "appops", "set", "--user", userId.toString(), pkg, "RUN_IN_BACKGROUND", mode)
-        )
-        return if (codeAny == 0) "SHELL_OK" else "ERR:$codeAny:$outAny"
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                val (codeAny, outAny) = runAppOpsCommand("set", userId, pkg, "RUN_ANY_IN_BACKGROUND", mode)
+                // Best-effort legacy op sync
+                runAppOpsCommand("set", userId, pkg, "RUN_IN_BACKGROUND", mode)
+                if (codeAny == 0) "SHELL_OK" else "ERR:$codeAny:$outAny"
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.N -> {
+                val (codeLegacy, outLegacy) = runAppOpsCommand("set", userId, pkg, "RUN_IN_BACKGROUND", mode)
+                if (codeLegacy == 0) "SHELL_OK" else "ERR:$codeLegacy:$outLegacy"
+            }
+            else -> UNSUPPORTED_API
+        }
     }
 
     override fun setWakeLockRestricted(packageName: String?, userId: Int, restricted: Boolean): String {
         val pkg = validatePackage(packageName) ?: return "ERR:INVALID_PACKAGE"
         val mode = if (restricted) "ignore" else "allow"
-        val (code, out) = runCommand(
-            listOf("cmd", "appops", "set", "--user", userId.toString(), pkg, "WAKE_LOCK", mode)
-        )
+        val (code, out) = runAppOpsCommand("set", userId, pkg, "WAKE_LOCK", mode)
         return if (code == 0) "SHELL_OK" else "ERR:$code:$out"
     }
 
     override fun getBackgroundRestrictionMode(packageName: String?, userId: Int): String {
         val pkg = validatePackage(packageName) ?: return "ERR:INVALID_PACKAGE"
-        val (code, out) = runCommand(
-            listOf("cmd", "appops", "get", "--user", userId.toString(), pkg, "RUN_ANY_IN_BACKGROUND")
-        )
+        val op = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> "RUN_ANY_IN_BACKGROUND"
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.N -> "RUN_IN_BACKGROUND"
+            else -> return UNSUPPORTED_API
+        }
+        val (code, out) = runAppOpsCommand("get", userId, pkg, op, null)
         return if (code == 0) out else "ERR:$code:$out"
     }
 
     override fun setStandbyBucket(packageName: String?, userId: Int, bucketName: String?): String {
         val pkg = validatePackage(packageName) ?: return "ERR:INVALID_PACKAGE"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return UNSUPPORTED_API
+        }
         val bucket = bucketName?.trim()?.lowercase()
         if (bucket == null || bucket !in VALID_BUCKETS) {
             return "ERR:INVALID_BUCKET"
@@ -101,6 +127,9 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
 
     override fun getStandbyBucket(packageName: String?, userId: Int): String {
         val pkg = validatePackage(packageName) ?: return "ERR:INVALID_PACKAGE"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return UNSUPPORTED_API
+        }
         val (code, out) = runCommand(
             listOf("am", "get-standby-bucket", "--user", userId.toString(), pkg)
         )
@@ -111,7 +140,7 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
         val value = if (enabled) "1" else "0"
         val (code, out) = runCommand(listOf("settings", "put", "global", "low_power", value))
         if (isXiaomiHyperOs()) {
-            // Best-effort sync for Xiaomi / POCO HyperOS battery saver setting
+            // Best-effort sync for Xiaomi / POCO HyperOS / MIUI battery saver setting
             runCommand(listOf("settings", "put", "system", "POWER_SAVE_MODE_OPEN", value))
         }
         return if (code == 0) "SHELL_OK" else "ERR:$code:$out"
@@ -150,8 +179,8 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
     }
 
     private fun isXiaomiHyperOs(): Boolean {
-        val mfr = android.os.Build.MANUFACTURER.orEmpty().lowercase()
-        val brd = android.os.Build.BRAND.orEmpty().lowercase()
+        val mfr = Build.MANUFACTURER.orEmpty().lowercase()
+        val brd = Build.BRAND.orEmpty().lowercase()
         return mfr.contains("xiaomi") || brd.contains("xiaomi") ||
             brd.contains("poco") || brd.contains("redmi")
     }
@@ -199,7 +228,8 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
         ) { line ->
             line.contains("topResumedActivity") ||
                 line.contains("mResumedActivity") ||
-                line.contains("ResumedActivity")
+                line.contains("ResumedActivity") ||
+                line.contains("mFocusedActivity")
         }
     }
 
@@ -230,36 +260,99 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
     }
 
     /**
-     * Locks background permissions & standby bucket FIRST, then issues force-stop LAST so the
-     * process cannot be resurrected by broadcasts/alarms during the transition window.
+     * Locks available background permissions & standby bucket FIRST, then issues force-stop LAST
+     * so the process cannot be resurrected during the transition window. Adapts cleanly across API 21-35+.
      */
     override fun forceStopAndLockPackage(packageName: String?, userId: Int): String {
         val pkg = validatePackage(packageName) ?: return "ERR:INVALID_PACKAGE"
-        // 1. Lock background execution and wakelocks
-        runCommand(listOf("cmd", "appops", "set", "--user", userId.toString(), pkg, "RUN_ANY_IN_BACKGROUND", "ignore"))
-        runCommand(listOf("cmd", "appops", "set", "--user", userId.toString(), pkg, "RUN_IN_BACKGROUND", "ignore"))
-        runCommand(listOf("cmd", "appops", "set", "--user", userId.toString(), pkg, "WAKE_LOCK", "ignore"))
-        // 2. Drop standby bucket to RESTRICTED (45)
-        if (!tryBinderSetStandbyBucket(pkg, 45, userId)) {
-            runCommand(listOf("am", "set-standby-bucket", "--user", userId.toString(), pkg, "restricted"))
+        // 1. Lock background execution and wakelocks according to Android API level
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runAppOpsCommand("set", userId, pkg, "RUN_ANY_IN_BACKGROUND", "ignore")
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runAppOpsCommand("set", userId, pkg, "RUN_IN_BACKGROUND", "ignore")
+        }
+        runAppOpsCommand("set", userId, pkg, "WAKE_LOCK", "ignore")
+
+        // 2. Drop standby bucket to RESTRICTED (45) on Android 9+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (!tryBinderSetStandbyBucket(pkg, 45, userId)) {
+                runCommand(listOf("am", "set-standby-bucket", "--user", userId.toString(), pkg, "restricted"))
+            }
+        }
+
         // 3. Force stop last so it stays terminated
         if (tryBinderForceStop(pkg, userId)) {
             return "BINDER_OK"
         }
+        return runForceStopShell(pkg, userId)
+    }
+
+    private fun runForceStopShell(pkg: String, userId: Int): String {
         val (code, output) = runCommand(listOf("am", "force-stop", "--user", userId.toString(), pkg))
-        return if (code == 0) "SHELL_OK" else "ERR:$code:$output"
+        if (code == 0) return "SHELL_OK"
+        // Legacy fallback if OEM ROM rejects --user flag
+        val (fallbackCode, fallbackOut) = runCommand(listOf("am", "force-stop", pkg))
+        return if (fallbackCode == 0) "SHELL_OK" else "ERR:$code:$output ($fallbackOut)"
+    }
+
+    private fun runAppOpsCommand(
+        action: String,
+        userId: Int,
+        pkg: String,
+        op: String,
+        mode: String?
+    ): Pair<Int, String> {
+        val primaryArgs = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                add("cmd")
+            }
+            add("appops")
+            add(action)
+            add("--user")
+            add(userId.toString())
+            add(pkg)
+            add(op)
+            if (mode != null) add(mode)
+        }
+        val primary = runCommand(primaryArgs)
+        if (primary.first == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            return primary
+        }
+        // Android 5.0-6.0 fallback without --user if legacy appops rejects it
+        val legacyArgs = buildList {
+            add("appops")
+            add(action)
+            add(pkg)
+            add(op)
+            if (mode != null) add(mode)
+        }
+        return runCommand(legacyArgs)
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun resolveActivityManagerInterface(): Any? {
+        return try {
+            val sm = Class.forName("android.os.ServiceManager")
+            val getService = sm.getMethod("getService", String::class.java)
+            val binder = getService.invoke(null, "activity") as? IBinder ?: return null
+            // Android 8.0+ (API 26+) uses AIDL IActivityManager$Stub; Android 5-7 uses ActivityManagerNative
+            runCatching {
+                val stub = Class.forName("android.app.IActivityManager\$Stub")
+                stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+            }.getOrNull() ?: runCatching {
+                val nativeCls = Class.forName("android.app.ActivityManagerNative")
+                nativeCls.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+            }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     @SuppressLint("PrivateApi")
     private fun tryBinderKillAllBackgroundProcesses(): Boolean {
         return try {
-            val sm = Class.forName("android.os.ServiceManager")
-            val getService = sm.getMethod("getService", String::class.java)
-            val binder = getService.invoke(null, "activity") as? IBinder ?: return false
-            val stub = Class.forName("android.app.IActivityManager\$Stub")
-            val asInterface = stub.getMethod("asInterface", IBinder::class.java)
-            val am = asInterface.invoke(null, binder) ?: return false
+            val am = resolveActivityManagerInterface() ?: return false
             val method = am.javaClass.getMethod("killAllBackgroundProcesses")
             method.invoke(am)
             true
@@ -271,12 +364,7 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
     @SuppressLint("PrivateApi")
     private fun tryBinderForceStop(packageName: String, userId: Int): Boolean {
         return try {
-            val sm = Class.forName("android.os.ServiceManager")
-            val getService = sm.getMethod("getService", String::class.java)
-            val binder = getService.invoke(null, "activity") as? IBinder ?: return false
-            val stub = Class.forName("android.app.IActivityManager\$Stub")
-            val asInterface = stub.getMethod("asInterface", IBinder::class.java)
-            val am = asInterface.invoke(null, binder) ?: return false
+            val am = resolveActivityManagerInterface() ?: return false
             val method = am.javaClass.getMethod("forceStopPackage", String::class.java, Int::class.javaPrimitiveType)
             method.invoke(am, packageName, userId)
             true
@@ -287,6 +375,7 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
 
     @SuppressLint("PrivateApi")
     private fun tryBinderSetStandbyBucket(packageName: String, bucket: Int, userId: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
         return try {
             val sm = Class.forName("android.os.ServiceManager")
             val getService = sm.getMethod("getService", String::class.java)
@@ -312,49 +401,87 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
         return if (VALID_PACKAGE_REGEX.matches(trimmed)) trimmed else null
     }
 
+    private fun destroyProcessCompat(process: java.lang.Process) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                process.destroyForcibly()
+            } else {
+                process.destroy()
+            }
+        }
+    }
+
     private fun runCommand(args: List<String>): Pair<Int, String> {
-        return try {
-            val process = ProcessBuilder(args)
+        var process: java.lang.Process? = null
+        val timedOut = AtomicBoolean(false)
+        val timeoutTask = try {
+            process = ProcessBuilder(args)
                 .redirectErrorStream(true)
                 .start()
+            val p = process
+            val task = watchdogExecutor.schedule({
+                timedOut.set(true)
+                destroyProcessCompat(p)
+            }, CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
             val sb = StringBuilder()
-            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-                var line: String?
-                while (reader.readLine().also { line = it } != null && sb.length < MAX_IPC_CHARS) {
-                    sb.append(line).append('\n')
+            runCatching {
+                BufferedReader(InputStreamReader(p.inputStream)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        if (sb.length < MAX_IPC_CHARS) {
+                            sb.append(line).append('\n')
+                        }
+                    }
                 }
             }
-            val finished = process.waitFor(CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
+
+            val exitCode = runCatching { p.waitFor() }.getOrDefault(-1)
+            task.cancel(false)
+            if (timedOut.get()) {
                 return -1 to "TIMEOUT"
             }
-            process.exitValue() to sb.toString().trim()
+            return exitCode to sb.toString().trim()
         } catch (t: Throwable) {
-            -1 to (t.message ?: t.javaClass.simpleName)
+            process?.let { destroyProcessCompat(it) }
+            return -1 to (t.message ?: t.javaClass.simpleName)
         }
     }
 
     private fun runFilteredCommand(args: List<String>, predicate: (String) -> Boolean): String {
+        var process: java.lang.Process? = null
+        val timedOut = AtomicBoolean(false)
         return try {
-            val process = ProcessBuilder(args)
+            process = ProcessBuilder(args)
                 .redirectErrorStream(true)
                 .start()
+            val p = process
+            val task = watchdogExecutor.schedule({
+                timedOut.set(true)
+                destroyProcessCompat(p)
+            }, CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
             val sb = StringBuilder()
-            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-                var line: String?
-                while (reader.readLine().also { line = it } != null && sb.length < MAX_IPC_CHARS) {
-                    val l = line ?: continue
-                    if (predicate(l)) {
-                        sb.append(l).append('\n')
+            runCatching {
+                BufferedReader(InputStreamReader(p.inputStream)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val l = line ?: continue
+                        if (sb.length < MAX_IPC_CHARS && predicate(l)) {
+                            sb.append(l).append('\n')
+                        }
                     }
                 }
             }
-            if (!process.waitFor(CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
+
+            runCatching { p.waitFor() }
+            task.cancel(false)
+            if (timedOut.get()) {
+                destroyProcessCompat(p)
             }
             sb.toString()
         } catch (_: Throwable) {
+            process?.let { destroyProcessCompat(it) }
             ""
         }
     }

@@ -201,12 +201,14 @@ class BackgroundPolicyEngine(
                 ?: StandbyBucket.WORKING_SET
 
             val bgOk = executor.setBackgroundRestricted(entry.packageName, origBg).success
-            if (entry.wakeLockRestricted || entry.isDeepLocked) {
-                executor.setWakeLockRestricted(entry.packageName, false)
+            val wlOk = if (entry.wakeLockRestricted || entry.isDeepLocked) {
+                executor.setWakeLockRestricted(entry.packageName, false).success
+            } else {
+                false
             }
             val bucketOk = executor.setStandbyBucket(entry.packageName, origBucket).success
 
-            if (bgOk || bucketOk) {
+            if (bgOk || wlOk || bucketOk) {
                 policyDao.upsert(
                     entry.copy(
                         bgRestricted = origBg,

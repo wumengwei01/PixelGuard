@@ -23,6 +23,7 @@ import com.pixelguard.core.model.TriggerType
 import com.pixelguard.core.ota.OtaCheckStatus
 import com.pixelguard.core.ota.OtaDownloadState
 import com.pixelguard.core.ota.OtaReleaseInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -146,17 +147,19 @@ class PixelGuardViewModel(
 
     init {
         viewModelScope.launch {
-            repository.initializeDefaults()
-            repository.refreshShizuku()
-            repository.refreshFullScan(recordSnapshot = true)
-            repository.checkForOtaUpdateIfAutoEnabled()
+            runSafe {
+                repository.initializeDefaults()
+                repository.refreshShizuku()
+                repository.refreshFullScan(recordSnapshot = true)
+                repository.checkForOtaUpdateIfAutoEnabled()
+            }
         }
         viewModelScope.launch {
             var wasReady = false
             repository.shizukuState.collect { st ->
                 if (st.isReady && !wasReady) {
                     wasReady = true
-                    repository.refreshFullScan(recordSnapshot = true)
+                    runSafe { repository.refreshFullScan(recordSnapshot = true) }
                 } else if (!st.isReady) {
                     wasReady = false
                 }
@@ -169,11 +172,13 @@ class PixelGuardViewModel(
         foregroundPollingJob = viewModelScope.launch {
             var tick = 0
             while (isActive) {
-                repository.refreshShizuku()
-                repository.refreshBatteryOnly()
-                repository.refreshMemoryOnly()
-                if (tick % 5 == 0) {
-                    repository.refreshFullScan(recordSnapshot = tick % 10 == 0)
+                runSafe {
+                    repository.refreshShizuku()
+                    repository.refreshBatteryOnly()
+                    repository.refreshMemoryOnly()
+                    if (tick % 5 == 0) {
+                        repository.refreshFullScan(recordSnapshot = tick % 10 == 0)
+                    }
                 }
                 tick++
                 delay(3_000L)
@@ -188,8 +193,10 @@ class PixelGuardViewModel(
 
     fun refreshNow() {
         viewModelScope.launch {
-            repository.refreshShizuku()
-            repository.refreshFullScan(recordSnapshot = true)
+            runSafe {
+                repository.refreshShizuku()
+                repository.refreshFullScan(recordSnapshot = true)
+            }
         }
     }
 
@@ -398,9 +405,23 @@ class PixelGuardViewModel(
             _isBusyAction.value = true
             try {
                 block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _snackbarEvents.tryEmit("操作發生異常：${t.message ?: t.javaClass.simpleName}")
             } finally {
                 _isBusyAction.value = false
             }
+        }
+    }
+
+    private suspend inline fun runSafe(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Keep UI telemetry loop resilient against transient system/DB errors
         }
     }
 
