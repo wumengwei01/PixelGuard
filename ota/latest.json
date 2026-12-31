@@ -1,11 +1,11 @@
 {
-  "versionCode": 9,
-  "versionName": "1.0.8",
-  "apkFileName": "PixelGuard-v1.0.8.apk",
-  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.0.8.apk",
-  "apkSizeBytes": 1627026,
-  "sha256": "d6fb12547c47cbbde36fbd8d26ee71676dc81baf3270403b72dd07ba398057b7",
-  "publishedAt": "2026-12-31T15:10:00Z",
-  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.8",
-  "changelog": "PixelGuard v1.0.8（新增多國語言 + 跟隨系統與三種深色主題）：\n• 新增多國語言即時免重啟切換：支援「跟隨系統」、「繁體中文」、「简体中文」、「English」、「日本語」，全四分頁與系統通道皆已完成在地化\n• 新增主題模式切換：「跟隨系統」、「淺色」、「深色」，並即時同步狀態列與導覽列圖示對比色\n• 新增三種深色風格（於深色模式或跟隨系統進入深色時套用）：「標準深灰」、「AMOLED 純黑（OLED 最省電）」與「午夜深藍」\n• 新增 Material You 動態配色開關（Android 12+ 可保留所選純黑／午夜深色面板並結合桌布強調色）"
+  "versionCode": 10,
+  "versionName": "1.0.9",
+  "apkFileName": "PixelGuard-v1.0.9.apk",
+  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.0.9.apk",
+  "apkSizeBytes": 1631972,
+  "sha256": "5e8facfb4176f4be8de12b721d12421abe892cbec270e8bc254097af27676b29",
+  "publishedAt": "2026-12-31T15:30:00Z",
+  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.9",
+  "changelog": "PixelGuard v1.0.9（潛在穩定性全面提升）：\n• 儲存層容錯：DataStore 加入自動損壞修復與 IO 異常復原，Room 支援降版容錯並自動修剪審計日誌（保留最新 300 筆），防止長期使用資料庫膨脹\n• 消除 Shizuku FD 洩漏：UID 2000 背景服務立即關閉子行程 stdin 並於 finally 完整回收三條管線與 Watchdog 計時器，避免長時間運行耗盡檔案描述符\n• OTA 下載與安裝加固：新增 APK ZIP 檔頭（PK\\x03\\x04）驗證防堵公共 Wi-Fi 登入頁誤存、HTTP/HTTPS Scheme 檢查、清單 2MB 上限、可寫入目錄多層備援，並將各廠牌系統安裝程式納入 L0 永久白名單\n• 並發互斥與協程防護：加入 actionMutex 序列化特權操作、前景輪詢 skipIfBusy 避免排隊積壓、Shizuku 權限撤銷即時重刷狀態、ViewModel 全動作異常隔離與 Canvas 零寬度防呆"
 }

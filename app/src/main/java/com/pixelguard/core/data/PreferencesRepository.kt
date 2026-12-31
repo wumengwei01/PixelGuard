@@ -1,8 +1,10 @@
 package com.pixelguard.core.data
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -12,10 +14,15 @@ import com.pixelguard.core.model.KillMode
 import com.pixelguard.core.model.ThemeMode
 import com.pixelguard.core.ota.OtaManifestParser
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
-private val Context.pixelGuardDataStore by preferencesDataStore(name = "pixelguard_prefs")
+private val Context.pixelGuardDataStore by preferencesDataStore(
+    name = "pixelguard_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 data class PixelGuardPreferences(
     val killMode: KillMode = KillMode.SMART,
@@ -48,7 +55,15 @@ class PreferencesRepository(private val context: Context) {
         val APP_LANGUAGE = stringPreferencesKey("app_language")
     }
 
-    val preferences: Flow<PixelGuardPreferences> = context.pixelGuardDataStore.data.map { prefs ->
+    val preferences: Flow<PixelGuardPreferences> = context.pixelGuardDataStore.data
+        .catch { err ->
+            if (err is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw err
+            }
+        }
+        .map { prefs ->
         PixelGuardPreferences(
             killMode = prefs[Keys.KILL_MODE]
                 ?.let { runCatching { KillMode.valueOf(it) }.getOrNull() }

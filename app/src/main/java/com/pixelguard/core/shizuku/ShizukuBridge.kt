@@ -263,25 +263,29 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
         crossinline block: (IPixelGuardService) -> T
     ): T = withContext(Dispatchers.IO) {
         val svc = remoteService
-        val alive = svc != null && runCatching { svc.asBinder().pingBinder() }.getOrDefault(false)
+        if (svc == null) {
+            return@withContext fallback
+        }
+        val alive = runCatching { svc.asBinder().pingBinder() }.getOrDefault(false)
         if (!alive) {
-            if (svc != null) {
-                remoteService = null
-                refreshConnectionState()
-            }
+            remoteService = null
+            refreshConnectionState()
             return@withContext fallback
         }
         val result = withTimeoutOrNull(IPC_TIMEOUT_MS) {
             try {
-                block(svc!!)
+                block(svc)
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (e: DeadObjectException) {
+            } catch (_: DeadObjectException) {
                 remoteService = null
                 refreshConnectionState()
                 fallback
-            } catch (e: RemoteException) {
+            } catch (_: RemoteException) {
                 remoteService = null
+                refreshConnectionState()
+                fallback
+            } catch (_: SecurityException) {
                 refreshConnectionState()
                 fallback
             } catch (_: Throwable) {

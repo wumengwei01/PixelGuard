@@ -201,6 +201,12 @@ interface ActionAuditDao {
     @Insert
     suspend fun insert(entry: ActionAuditEntity)
 
+    @Query(
+        "DELETE FROM action_audits WHERE id NOT IN " +
+            "(SELECT id FROM action_audits ORDER BY timestampMs DESC LIMIT :keepCount)"
+    )
+    suspend fun pruneKeepingLatest(keepCount: Int = 300)
+
     @Query("DELETE FROM action_audits")
     suspend fun clearAll()
 }
@@ -237,6 +243,7 @@ abstract class PixelGuardDatabase : RoomDatabase() {
                 "pixelguard.db"
             )
                 .addMigrations(MIGRATION_1_2)
+                .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }
 }

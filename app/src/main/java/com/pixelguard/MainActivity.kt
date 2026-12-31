@@ -30,6 +30,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val requestedTab = mutableIntStateOf(0)
+    private val requestedTabNonce = mutableIntStateOf(0)
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* best effort */ }
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
         if (intent?.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false) == true) {
             requestedTab.intValue = 3
+            requestedTabNonce.intValue += 1
         }
 
         setContent {
@@ -56,7 +58,8 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalAppStrings provides strings) {
                     PixelGuardRootScreen(
                         viewModel = viewModel,
-                        requestedTab = requestedTab.intValue
+                        requestedTab = requestedTab.intValue,
+                        requestedTabNonce = requestedTabNonce.intValue
                     )
                 }
             }
@@ -68,6 +71,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false)) {
             requestedTab.intValue = 3
+            requestedTabNonce.intValue += 1
         }
     }
 

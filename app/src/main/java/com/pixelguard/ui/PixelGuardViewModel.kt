@@ -177,7 +177,10 @@ class PixelGuardViewModel(
                     repository.refreshBatteryOnly()
                     repository.refreshMemoryOnly()
                     if (tick % 5 == 0) {
-                        repository.refreshFullScan(recordSnapshot = tick % 10 == 0)
+                        repository.refreshFullScan(
+                            recordSnapshot = tick % 10 == 0,
+                            skipIfBusy = true
+                        )
                     }
                 }
                 tick++
@@ -201,11 +204,11 @@ class PixelGuardViewModel(
     }
 
     fun requestShizukuPermission() {
-        repository.requestShizukuPermission()
+        runCatching { repository.requestShizukuPermission() }
     }
 
     fun setKillMode(mode: KillMode) {
-        viewModelScope.launch { repository.setKillMode(mode) }
+        viewModelScope.launch { runSafe { repository.setKillMode(mode) } }
     }
 
     fun setMemoryCleanMode(mode: MemoryCleanMode) {
@@ -298,7 +301,7 @@ class PixelGuardViewModel(
 
     fun toggleRuleEnabled(rule: AutomationRule) {
         viewModelScope.launch {
-            repository.toggleRuleEnabled(rule)
+            runSafe { repository.toggleRuleEnabled(rule) }
         }
     }
 
@@ -319,77 +322,91 @@ class PixelGuardViewModel(
         enablePowerSaver: Boolean
     ) {
         viewModelScope.launch {
-            val rule = AutomationRule(
-                id = "custom_${System.currentTimeMillis()}",
-                name = name.ifBlank { "自訂省電規則" },
-                enabled = true,
-                triggerType = triggerType,
-                batteryThresholdPercent = batteryThreshold,
-                thermalThresholdC = thermalThreshold,
-                killMode = killMode,
-                applyRestrictedBucket = restrictBucket,
-                restrictBackgroundOps = restrictBgOps,
-                enableSystemPowerSaver = enablePowerSaver
-            )
-            repository.upsertRule(rule)
-            _snackbarEvents.tryEmit("已新增規則「${rule.name}」")
+            runSafe {
+                val rule = AutomationRule(
+                    id = "custom_${System.currentTimeMillis()}",
+                    name = name.ifBlank { "自訂省電規則" },
+                    enabled = true,
+                    triggerType = triggerType,
+                    batteryThresholdPercent = batteryThreshold,
+                    thermalThresholdC = thermalThreshold,
+                    killMode = killMode,
+                    applyRestrictedBucket = restrictBucket,
+                    restrictBackgroundOps = restrictBgOps,
+                    enableSystemPowerSaver = enablePowerSaver
+                )
+                repository.upsertRule(rule)
+                _snackbarEvents.tryEmit("已新增規則「${rule.name}」")
+            }
         }
     }
 
     fun deleteCustomRule(ruleId: String) {
         viewModelScope.launch {
-            repository.deleteRule(ruleId)
-            _snackbarEvents.tryEmit("已刪除規則")
+            runSafe {
+                repository.deleteRule(ruleId)
+                _snackbarEvents.tryEmit("已刪除規則")
+            }
         }
     }
 
     fun setSystemPowerSaverLinkage(enabled: Boolean) {
-        viewModelScope.launch { repository.setSystemPowerSaverLinkage(enabled) }
+        viewModelScope.launch { runSafe { repository.setSystemPowerSaverLinkage(enabled) } }
     }
 
     fun set60HzLinkage(enabled: Boolean) {
-        viewModelScope.launch { repository.set60HzLinkage(enabled) }
+        viewModelScope.launch { runSafe { repository.set60HzLinkage(enabled) } }
     }
 
     fun setAutoCheckOta(enabled: Boolean) {
         viewModelScope.launch {
-            repository.setAutoCheckOtaEnabled(enabled)
-            _snackbarEvents.tryEmit(if (enabled) "已開啟背景 OTA 推送更新檢查" else "已關閉背景 OTA 自動檢查")
+            runSafe {
+                repository.setAutoCheckOtaEnabled(enabled)
+                _snackbarEvents.tryEmit(if (enabled) "已開啟背景 OTA 推送更新檢查" else "已關閉背景 OTA 自動檢查")
+            }
         }
     }
 
     fun saveOtaFeedUrl(url: String) {
         viewModelScope.launch {
-            repository.setOtaFeedUrl(url)
-            _snackbarEvents.tryEmit("已更新 OTA 來源設定")
+            runSafe {
+                repository.setOtaFeedUrl(url)
+                _snackbarEvents.tryEmit("已更新 OTA 來源設定")
+            }
         }
     }
 
     fun checkForOtaUpdate() {
         viewModelScope.launch {
-            val status = repository.checkForOtaUpdate(silent = false)
-            when (status) {
-                is OtaCheckStatus.UpdateAvailable ->
-                    _snackbarEvents.tryEmit("發現新版本 v${status.release.versionName}！")
-                is OtaCheckStatus.UpToDate ->
-                    _snackbarEvents.tryEmit("目前已是最新版本 v${status.currentVersion}")
-                is OtaCheckStatus.Error ->
-                    _snackbarEvents.tryEmit(status.message)
-                else -> Unit
+            runSafe {
+                val status = repository.checkForOtaUpdate(silent = false)
+                when (status) {
+                    is OtaCheckStatus.UpdateAvailable ->
+                        _snackbarEvents.tryEmit("發現新版本 v${status.release.versionName}！")
+                    is OtaCheckStatus.UpToDate ->
+                        _snackbarEvents.tryEmit("目前已是最新版本 v${status.currentVersion}")
+                    is OtaCheckStatus.Error ->
+                        _snackbarEvents.tryEmit(status.message)
+                    else -> Unit
+                }
             }
         }
     }
 
     fun downloadAndInstallOta(release: OtaReleaseInfo) {
         viewModelScope.launch {
-            val msg = repository.downloadAndInstallOta(release)
-            _snackbarEvents.tryEmit(msg)
+            runSafe {
+                val msg = repository.downloadAndInstallOta(release)
+                _snackbarEvents.tryEmit(msg)
+            }
         }
     }
 
     fun installDownloadedOta(filePath: String) {
-        val msg = repository.installDownloadedOta(filePath)
-        _snackbarEvents.tryEmit(msg)
+        runCatching {
+            val msg = repository.installDownloadedOta(filePath)
+            _snackbarEvents.tryEmit(msg)
+        }
     }
 
     fun setThemeMode(mode: com.pixelguard.core.model.ThemeMode) {
@@ -435,8 +452,11 @@ class PixelGuardViewModel(
 
     fun clearAuditLogs() {
         viewModelScope.launch {
-            repository.clearAuditLogs()
-            _snackbarEvents.tryEmit("已清除稽核日誌")
+            runSafe {
+                repository.clearAuditLogs()
+                val s = com.pixelguard.ui.i18n.stringsFor(uiState.value.preferences.appLanguage)
+                _snackbarEvents.tryEmit(s.clearLogsBtn)
+            }
         }
     }
 

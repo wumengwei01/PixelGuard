@@ -29,11 +29,20 @@ data class AutomationRule(
 ) {
     fun describeTrigger(): String = when (triggerType) {
         TriggerType.BATTERY_LOW -> "電量 ≤ $batteryThresholdPercent% 且未充電"
-        TriggerType.NIGHT_SCHEDULE -> "每日 %02d:%02d – %02d:%02d".format(
-            scheduleStartHour, scheduleStartMinute, scheduleEndHour, scheduleEndMinute
+        TriggerType.NIGHT_SCHEDULE -> java.lang.String.format(
+            java.util.Locale.US,
+            "每日 %02d:%02d – %02d:%02d",
+            scheduleStartHour,
+            scheduleStartMinute,
+            scheduleEndHour,
+            scheduleEndMinute
         )
         TriggerType.CHARGING_STATE -> "接上電源暫緩限制 · 拔除時自動恢復"
-        TriggerType.TENSOR_THERMAL -> "電池溫度 ≥ %.1f°C 或中度以上熱節流".format(thermalThresholdC)
+        TriggerType.TENSOR_THERMAL -> java.lang.String.format(
+            java.util.Locale.US,
+            "電池溫度 ≥ %.1f°C 或中度以上熱節流",
+            thermalThresholdC
+        )
     }
 
     fun describeActions(): String = buildList {

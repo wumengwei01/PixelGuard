@@ -9,9 +9,12 @@ import com.pixelguard.core.model.ExecTrack
 import com.pixelguard.core.model.PrivilegedCommandResult
 import com.pixelguard.core.model.StandbyBucket
 import com.pixelguard.core.model.ThermalSeverity
+import com.pixelguard.core.model.WhitelistLevel
+import com.pixelguard.core.ota.OtaUpdateManager
 import com.pixelguard.core.shizuku.DumpsysParser
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -98,5 +101,42 @@ class LegacyCompatAndStabilityTest {
         assertEquals(false, updated.isDeepLocked)
         assertEquals(false, updated.wakeLockRestricted)
         assertEquals(false, updated.modifiedByPixelGuard)
+    }
+
+    @Test
+    fun otaZipHeaderGuardAcceptsApkMagicAndRejectsCaptivePortalHtml() {
+        assertTrue(OtaUpdateManager.hasValidApkZipHeader(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00)))
+        assertFalse(OtaUpdateManager.hasValidApkZipHeader("<!DOCTYPE html>".toByteArray()))
+        assertFalse(OtaUpdateManager.hasValidApkZipHeader(byteArrayOf(0x50, 0x4B, 0x03)))
+        assertFalse(OtaUpdateManager.hasValidApkZipHeader(ByteArray(0)))
+    }
+
+    @Test
+    fun otaUrlGuardAllowsOnlyHttpAndHttpsSchemes() {
+        assertTrue(OtaUpdateManager.isAllowedHttpUrl("https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/latest.json"))
+        assertTrue(OtaUpdateManager.isAllowedHttpUrl("  HTTP://example.com/update.apk  "))
+        assertFalse(OtaUpdateManager.isAllowedHttpUrl("file:///etc/passwd"))
+        assertFalse(OtaUpdateManager.isAllowedHttpUrl("javascript:alert(1)"))
+        assertFalse(OtaUpdateManager.isAllowedHttpUrl("content://com.pixelguard.fileprovider/ota/a.apk"))
+        assertFalse(OtaUpdateManager.isAllowedHttpUrl(""))
+    }
+
+    @Test
+    fun systemPackageInstallersRemainHardLockedInL0Whitelist() {
+        val guard = SafetyWhitelistGuard("com.pixelguard")
+        val installers = listOf(
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.miui.packageinstaller",
+            "com.samsung.android.packageinstaller"
+        )
+        for (pkg in installers) {
+            assertTrue("Expected $pkg to be L0 system locked", guard.isSystemLocked(pkg))
+            assertEquals(
+                WhitelistLevel.L0_SYSTEM_LOCKED,
+                guard.resolveWhitelistLevel(pkg, userOverride = "UNPROTECTED")
+            )
+            assertFalse(guard.canForceStop(pkg, WhitelistLevel.NONE, topForegroundPackage = null))
+        }
     }
 }

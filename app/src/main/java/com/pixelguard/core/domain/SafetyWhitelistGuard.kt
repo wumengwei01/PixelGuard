@@ -20,6 +20,8 @@ class SafetyWhitelistGuard(
             "com.android.server.telecom",
             "com.android.settings",
             "com.android.nfc",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
             "com.google.android.apps.nexuslauncher",
             "com.google.android.gms",
             "com.google.android.gsf",
@@ -32,6 +34,7 @@ class SafetyWhitelistGuard(
             "com.miui.securitycenter",
             "com.miui.securitycore",
             "com.miui.powerkeeper",
+            "com.miui.packageinstaller",
             "com.miui.home",
             "com.mi.android.globallauncher",
             "com.xiaomi.xmsf",
@@ -45,7 +48,8 @@ class SafetyWhitelistGuard(
             "com.samsung.android.honeyboard",
             "com.samsung.android.dialer",
             "com.samsung.android.incallui",
-            "com.samsung.android.lool"
+            "com.samsung.android.lool",
+            "com.samsung.android.packageinstaller"
         )
 
         val L1_RECOMMENDED_EXACT: Set<String> = setOf(

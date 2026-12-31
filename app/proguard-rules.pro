@@ -13,6 +13,7 @@
 
 # Suppress R8 warnings for hidden Android framework APIs accessed reflectively via Shizuku
 -dontwarn android.os.ServiceManager
+-dontwarn android.app.ActivityManagerNative
 -dontwarn android.app.IActivityManager
 -dontwarn android.app.IActivityManager$Stub
 -dontwarn android.app.usage.IUsageStatsManager

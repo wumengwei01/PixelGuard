@@ -57,6 +57,7 @@ class PixelGuardRepository(
     val preferences: Flow<PixelGuardPreferences> = prefsRepo.preferences
 
     private val scanMutex = Mutex()
+    private val actionMutex = Mutex()
     private val otaDownloadMutex = Mutex()
 
     private val _batteryTelemetry = MutableStateFlow(telemetrySource.readBatteryTelemetry())
@@ -119,111 +120,118 @@ class PixelGuardRepository(
         reading
     }
 
-    suspend fun refreshFullScan(recordSnapshot: Boolean = true): List<ManagedAppInfo> = withContext(Dispatchers.IO) {
-        scanMutex.withLock {
+    suspend fun refreshFullScan(
+        recordSnapshot: Boolean = true,
+        skipIfBusy: Boolean = false
+    ): List<ManagedAppInfo> = withContext(Dispatchers.IO) {
+        if (skipIfBusy) {
+            if (!scanMutex.tryLock()) return@withContext _managedApps.value
+        } else {
+            scanMutex.lock()
+        }
+        try {
             _isScanning.value = true
-            try {
-                val battery = refreshBatteryOnly()
-                refreshMemoryOnly()
-                val installed = telemetrySource.getInstalledApps(includeSystem = false)
-                val policies = runCatching { db.appPolicyDao().getAll() }
-                    .getOrDefault(emptyList())
-                    .associateBy { it.packageName }
-                val runtimeMap = if (executor.connectionState.value.isReady) {
-                    executor.scanRuntimeTelemetry()
-                } else {
-                    emptyMap()
-                }
-                val topForeground = if (executor.connectionState.value.isReady) {
-                    executor.getTopResumedPackage()
-                } else {
-                    null
-                }
-
-                val merged = installed.map { meta ->
-                    val policy = policies[meta.packageName]
-                    val runtime = runtimeMap[meta.packageName]
-                    val whitelist = safetyGuard.resolveWhitelistLevel(
-                        meta.packageName,
-                        policy?.userWhitelistOverride
-                    )
-                    val bucket = policy?.targetBucket
-                        ?.let { runCatching { StandbyBucket.valueOf(it) }.getOrNull() }
-                        ?: StandbyBucket.WORKING_SET
-
-                    val procState = when {
-                        !executor.connectionState.value.isReady -> ProcessState.UNKNOWN
-                        runtime == null -> ProcessState.STOPPED
-                        else -> runtime.processState
-                    }
-
-                    val note = buildString {
-                        when {
-                            meta.packageName == topForeground -> append("目前前景使用中")
-                            policy?.isDeepLocked == true && procState == ProcessState.STOPPED ->
-                                append("已深度強停並鎖定背景與 WakeLock")
-                            runtime?.hasPartialWakeLock == true -> append("持有 Partial WakeLock")
-                            (runtime?.runningServicesCount ?: 0) > 0 ->
-                                append("${runtime?.runningServicesCount} 個活躍背景服務")
-                            procState == ProcessState.CACHED_FROZEN ->
-                                append("系統快取凍結中")
-                            procState == ProcessState.STOPPED -> append("目前未執行")
-                            else -> append("待 Shizuku 掃描背景狀態")
-                        }
-                    }
-
-                    ManagedAppInfo(
-                        packageName = meta.packageName,
-                        appName = meta.appName,
-                        category = meta.category,
-                        isSystemApp = meta.isSystemApp,
-                        processState = procState,
-                        isFrozenByOs = runtime?.isFrozen == true,
-                        hasActiveWakeLock = runtime?.hasPartialWakeLock == true,
-                        alarmWakeupCount = runtime?.alarmWakeups ?: 0,
-                        backgroundRestricted = policy?.bgRestricted == true,
-                        wakeLockRestricted = policy?.wakeLockRestricted == true,
-                        isDeepLocked = policy?.isDeepLocked == true,
-                        standbyBucket = bucket,
-                        whitelistLevel = whitelist,
-                        isForeground = meta.packageName == topForeground,
-                        statusNote = note
-                    )
-                }.sortedWith(
-                    compareByDescending<ManagedAppInfo> { it.drainScore }
-                        .thenBy { it.appName.lowercase() }
-                )
-
-                _managedApps.value = merged
-
-                if (recordSnapshot) {
-                    runCatching {
-                        val activeBgCount = merged.count {
-                            it.processState == ProcessState.RUNNING_BACKGROUND && !it.isProtected
-                        }
-                        val dischargeMa = if (battery.isCharging) 0 else kotlin.math.abs(battery.currentNowMa)
-                        db.powerSnapshotDao().insert(
-                            PowerSnapshotEntity(
-                                timestampMs = battery.timestampMs,
-                                batteryLevel = battery.levelPercent,
-                                dischargeMa = dischargeMa,
-                                temperatureC = battery.temperatureC,
-                                activeBgCount = activeBgCount
-                            )
-                        )
-                        val cutoff = System.currentTimeMillis() - 48L * 60 * 60 * 1000
-                        db.powerSnapshotDao().pruneOlderThan(cutoff)
-                    }
-                }
-
-                merged
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                _managedApps.value
-            } finally {
-                _isScanning.value = false
+            val battery = refreshBatteryOnly()
+            refreshMemoryOnly()
+            val installed = telemetrySource.getInstalledApps(includeSystem = false)
+            val policies = runCatching { db.appPolicyDao().getAll() }
+                .getOrDefault(emptyList())
+                .associateBy { it.packageName }
+            val runtimeMap = if (executor.connectionState.value.isReady) {
+                executor.scanRuntimeTelemetry()
+            } else {
+                emptyMap()
             }
+            val topForeground = if (executor.connectionState.value.isReady) {
+                executor.getTopResumedPackage()
+            } else {
+                null
+            }
+
+            val merged = installed.map { meta ->
+                val policy = policies[meta.packageName]
+                val runtime = runtimeMap[meta.packageName]
+                val whitelist = safetyGuard.resolveWhitelistLevel(
+                    meta.packageName,
+                    policy?.userWhitelistOverride
+                )
+                val bucket = policy?.targetBucket
+                    ?.let { runCatching { StandbyBucket.valueOf(it) }.getOrNull() }
+                    ?: StandbyBucket.WORKING_SET
+
+                val procState = when {
+                    !executor.connectionState.value.isReady -> ProcessState.UNKNOWN
+                    runtime == null -> ProcessState.STOPPED
+                    else -> runtime.processState
+                }
+
+                val note = buildString {
+                    when {
+                        meta.packageName == topForeground -> append("目前前景使用中")
+                        policy?.isDeepLocked == true && procState == ProcessState.STOPPED ->
+                            append("已深度強停並鎖定背景與 WakeLock")
+                        runtime?.hasPartialWakeLock == true -> append("持有 Partial WakeLock")
+                        (runtime?.runningServicesCount ?: 0) > 0 ->
+                            append("${runtime?.runningServicesCount} 個活躍背景服務")
+                        procState == ProcessState.CACHED_FROZEN ->
+                            append("系統快取凍結中")
+                        procState == ProcessState.STOPPED -> append("目前未執行")
+                        else -> append("待 Shizuku 掃描背景狀態")
+                    }
+                }
+
+                ManagedAppInfo(
+                    packageName = meta.packageName,
+                    appName = meta.appName,
+                    category = meta.category,
+                    isSystemApp = meta.isSystemApp,
+                    processState = procState,
+                    isFrozenByOs = runtime?.isFrozen == true,
+                    hasActiveWakeLock = runtime?.hasPartialWakeLock == true,
+                    alarmWakeupCount = runtime?.alarmWakeups ?: 0,
+                    backgroundRestricted = policy?.bgRestricted == true,
+                    wakeLockRestricted = policy?.wakeLockRestricted == true,
+                    isDeepLocked = policy?.isDeepLocked == true,
+                    standbyBucket = bucket,
+                    whitelistLevel = whitelist,
+                    isForeground = meta.packageName == topForeground,
+                    statusNote = note
+                )
+            }.sortedWith(
+                compareByDescending<ManagedAppInfo> { it.drainScore }
+                    .thenBy { it.appName.lowercase() }
+            )
+
+            _managedApps.value = merged
+
+            if (recordSnapshot) {
+                runCatching {
+                    val activeBgCount = merged.count {
+                        it.processState == ProcessState.RUNNING_BACKGROUND && !it.isProtected
+                    }
+                    val dischargeMa = if (battery.isCharging) 0 else kotlin.math.abs(battery.currentNowMa)
+                    db.powerSnapshotDao().insert(
+                        PowerSnapshotEntity(
+                            timestampMs = battery.timestampMs,
+                            batteryLevel = battery.levelPercent,
+                            dischargeMa = dischargeMa,
+                            temperatureC = battery.temperatureC,
+                            activeBgCount = activeBgCount
+                        )
+                    )
+                    val cutoff = System.currentTimeMillis() - 48L * 60 * 60 * 1000
+                    db.powerSnapshotDao().pruneOlderThan(cutoff)
+                }
+            }
+
+            merged
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            _managedApps.value
+        } finally {
+            _isScanning.value = false
+            scanMutex.unlock()
         }
     }
 
@@ -231,160 +239,182 @@ class PixelGuardRepository(
         mode: KillMode,
         source: AuditSource = AuditSource.MANUAL
     ): Pair<KillReport?, String> = withContext(Dispatchers.IO) {
-        if (!executor.connectionState.value.isReady) {
-            return@withContext null to "Shizuku 尚未連線，無法執行強制停止"
-        }
-        val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
-        val report = smartKillEngine.executeKill(apps, mode)
-        val summary = if (report.stoppedPackages.isEmpty()) {
-            "目前沒有需要清理的背景進程（保留 ${report.skippedFrozenCount} 個凍結快取）"
-        } else if (mode == KillMode.DEEP && report.lockedPackages.isNotEmpty()) {
-            "深度強停並鎖定完成：已終止並鎖定 ${report.lockedPackages.size} 個 App（封鎖背景 + WakeLock + Restricted）"
-        } else {
-            "智慧清理完成：終止 ${report.stoppedPackages.size} 個活躍背景" +
-                if (report.skippedFrozenCount > 0) "，保留 ${report.skippedFrozenCount} 個系統凍結" else ""
-        }
-
-        recordAudit(
-            source = source,
-            summary = summary,
-            commandPreview = if (report.stoppedPackages.isNotEmpty()) {
-                val fn = if (report.lockedPackages.isNotEmpty()) "forceStopAndLock" else "forceStopPackage"
-                "$fn(${report.stoppedPackages.take(3).joinToString()})"
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock null to "Shizuku 尚未連線，無法執行強制停止"
+            }
+            val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
+            val report = smartKillEngine.executeKill(apps, mode)
+            val summary = if (report.stoppedPackages.isEmpty()) {
+                "目前沒有需要清理的背景進程（保留 ${report.skippedFrozenCount} 個凍結快取）"
+            } else if (mode == KillMode.DEEP && report.lockedPackages.isNotEmpty()) {
+                "深度強停並鎖定完成：已終止並鎖定 ${report.lockedPackages.size} 個 App（封鎖背景 + WakeLock + Restricted）"
             } else {
-                "no-op"
-            },
-            success = report.failedPackages.isEmpty()
-        )
-        refreshFullScan(recordSnapshot = true)
-        report to summary
+                "智慧清理完成：終止 ${report.stoppedPackages.size} 個活躍背景" +
+                    if (report.skippedFrozenCount > 0) "，保留 ${report.skippedFrozenCount} 個系統凍結" else ""
+            }
+
+            recordAudit(
+                source = source,
+                summary = summary,
+                commandPreview = if (report.stoppedPackages.isNotEmpty()) {
+                    val fn = if (report.lockedPackages.isNotEmpty()) "forceStopAndLock" else "forceStopPackage"
+                    "$fn(${report.stoppedPackages.take(3).joinToString()})"
+                } else {
+                    "no-op"
+                },
+                success = report.failedPackages.isEmpty()
+            )
+            refreshFullScan(recordSnapshot = true)
+            report to summary
+        }
     }
 
     suspend fun forceStopSingle(app: ManagedAppInfo): String = withContext(Dispatchers.IO) {
-        val (ok, msg) = smartKillEngine.forceStopSingle(app, lock = false)
-        recordAudit(
-            source = AuditSource.MANUAL,
-            summary = msg,
-            commandPreview = "am force-stop ${app.packageName}",
-            success = ok
-        )
-        if (ok) refreshFullScan(recordSnapshot = false)
-        msg
+        actionMutex.withLock {
+            val (ok, msg) = smartKillEngine.forceStopSingle(app, lock = false)
+            recordAudit(
+                source = AuditSource.MANUAL,
+                summary = msg,
+                commandPreview = "am force-stop ${app.packageName}",
+                success = ok
+            )
+            if (ok) refreshFullScan(recordSnapshot = false)
+            msg
+        }
     }
 
     suspend fun forceStopAndLockSingle(app: ManagedAppInfo): String = withContext(Dispatchers.IO) {
-        val (ok, msg) = smartKillEngine.forceStopSingle(app, lock = true)
-        recordAudit(
-            source = AuditSource.MANUAL,
-            summary = msg,
-            commandPreview = "forceStopAndLock(${app.packageName}) [bg=ignore, wl=ignore, restricted]",
-            success = ok
-        )
-        if (ok) refreshFullScan(recordSnapshot = false)
-        msg
+        actionMutex.withLock {
+            val (ok, msg) = smartKillEngine.forceStopSingle(app, lock = true)
+            recordAudit(
+                source = AuditSource.MANUAL,
+                summary = msg,
+                commandPreview = "forceStopAndLock(${app.packageName}) [bg=ignore, wl=ignore, restricted]",
+                success = ok
+            )
+            if (ok) refreshFullScan(recordSnapshot = false)
+            msg
+        }
     }
 
     suspend fun unlockSingleApp(app: ManagedAppInfo): String = withContext(Dispatchers.IO) {
-        if (!executor.connectionState.value.isReady) {
-            return@withContext "Shizuku 尚未連線，無法解除鎖定"
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock "Shizuku 尚未連線，無法解除鎖定"
+            }
+            val (ok, detail) = policyEngine.unlockPackage(app.packageName)
+            val msg = if (ok) "已解除 ${app.appName} 鎖定並還原原始權限" else detail
+            recordAudit(AuditSource.RESTORE, msg, detail, ok)
+            if (ok) refreshFullScan(recordSnapshot = false)
+            msg
         }
-        val (ok, detail) = policyEngine.unlockPackage(app.packageName)
-        val msg = if (ok) "已解除 ${app.appName} 鎖定並還原原始權限" else detail
-        recordAudit(AuditSource.RESTORE, msg, detail, ok)
-        if (ok) refreshFullScan(recordSnapshot = false)
-        msg
     }
 
     suspend fun unlockAllLockedApps(): String = withContext(Dispatchers.IO) {
-        if (!executor.connectionState.value.isReady) {
-            return@withContext "Shizuku 尚未連線，無法解除鎖定"
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock "Shizuku 尚未連線，無法解除鎖定"
+            }
+            val count = policyEngine.unlockAllLocked()
+            val msg = if (count > 0) {
+                "已解除 $count 個鎖定 App 並還原其原始背景權限"
+            } else {
+                "目前沒有處於鎖定狀態的 App"
+            }
+            recordAudit(AuditSource.RESTORE, msg, "unlockAllLocked($count)", true)
+            refreshFullScan(recordSnapshot = false)
+            msg
         }
-        val count = policyEngine.unlockAllLocked()
-        val msg = if (count > 0) {
-            "已解除 $count 個鎖定 App 並還原其原始背景權限"
-        } else {
-            "目前沒有處於鎖定狀態的 App"
-        }
-        recordAudit(AuditSource.RESTORE, msg, "unlockAllLocked($count)", true)
-        refreshFullScan(recordSnapshot = false)
-        msg
     }
 
     suspend fun setAppBackgroundRestricted(app: ManagedAppInfo, restricted: Boolean): String =
         withContext(Dispatchers.IO) {
-            val (ok, detail) = policyEngine.setBackgroundRestriction(app.packageName, restricted)
-            val msg = if (ok) {
-                "${app.appName} 背景喚醒已設為「${if (restricted) "禁止" else "允許"}」"
-            } else {
-                detail
+            actionMutex.withLock {
+                val (ok, detail) = policyEngine.setBackgroundRestriction(app.packageName, restricted)
+                val msg = if (ok) {
+                    "${app.appName} 背景喚醒已設為「${if (restricted) "禁止" else "允許"}」"
+                } else {
+                    detail
+                }
+                recordAudit(AuditSource.POLICY, msg, detail, ok)
+                refreshFullScan(recordSnapshot = false)
+                msg
             }
-            recordAudit(AuditSource.POLICY, msg, detail, ok)
-            refreshFullScan(recordSnapshot = false)
-            msg
         }
 
     suspend fun setAppWakeLockRestricted(app: ManagedAppInfo, restricted: Boolean): String =
         withContext(Dispatchers.IO) {
-            val (ok, detail) = policyEngine.setWakeLockRestriction(app.packageName, restricted)
-            val msg = if (ok) {
-                "${app.appName} WakeLock 已設為「${if (restricted) "限制" else "允許"}」"
-            } else {
-                detail
+            actionMutex.withLock {
+                val (ok, detail) = policyEngine.setWakeLockRestriction(app.packageName, restricted)
+                val msg = if (ok) {
+                    "${app.appName} WakeLock 已設為「${if (restricted) "限制" else "允許"}」"
+                } else {
+                    detail
+                }
+                recordAudit(AuditSource.POLICY, msg, detail, ok)
+                refreshFullScan(recordSnapshot = false)
+                msg
             }
-            recordAudit(AuditSource.POLICY, msg, detail, ok)
-            refreshFullScan(recordSnapshot = false)
-            msg
         }
 
     suspend fun setAppStandbyBucket(app: ManagedAppInfo, bucket: StandbyBucket): String =
         withContext(Dispatchers.IO) {
-            val (ok, detail) = policyEngine.setStandbyBucket(app.packageName, bucket)
-            val msg = if (ok) {
-                "${app.appName} 待機分組已切換為 ${bucket.labelEn} (${bucket.labelZh})"
-            } else {
-                detail
+            actionMutex.withLock {
+                val (ok, detail) = policyEngine.setStandbyBucket(app.packageName, bucket)
+                val msg = if (ok) {
+                    "${app.appName} 待機分組已切換為 ${bucket.labelEn} (${bucket.labelZh})"
+                } else {
+                    detail
+                }
+                recordAudit(AuditSource.POLICY, msg, detail, ok)
+                refreshFullScan(recordSnapshot = false)
+                msg
             }
-            recordAudit(AuditSource.POLICY, msg, detail, ok)
-            refreshFullScan(recordSnapshot = false)
-            msg
         }
 
     suspend fun toggleWhitelist(app: ManagedAppInfo): String = withContext(Dispatchers.IO) {
-        val (ok, msg) = policyEngine.toggleUserWhitelist(app.packageName, app.whitelistLevel)
-        recordAudit(AuditSource.WHITELIST, "${app.appName}：$msg", app.packageName, ok)
-        refreshFullScan(recordSnapshot = false)
-        msg
+        actionMutex.withLock {
+            val (ok, msg) = policyEngine.toggleUserWhitelist(app.packageName, app.whitelistLevel)
+            recordAudit(AuditSource.WHITELIST, "${app.appName}：$msg", app.packageName, ok)
+            refreshFullScan(recordSnapshot = false)
+            msg
+        }
     }
 
     suspend fun applyRecommendedPolicies(): String = withContext(Dispatchers.IO) {
-        if (!executor.connectionState.value.isReady) {
-            return@withContext "Shizuku 尚未連線，無法套用背景限制"
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock "Shizuku 尚未連線，無法套用背景限制"
+            }
+            val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
+            val count = policyEngine.applyRecommendedRestrictions(apps)
+            val msg = if (count > 0) {
+                "已為 $count 個高耗電社群/電商/影音 App 套用治本背景限制與待機降級"
+            } else {
+                "目前高耗電 App 皆已套用推薦限制"
+            }
+            recordAudit(AuditSource.POLICY, msg, "batch applyRecommendedRestrictions($count)", true)
+            refreshFullScan(recordSnapshot = false)
+            msg
         }
-        val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
-        val count = policyEngine.applyRecommendedRestrictions(apps)
-        val msg = if (count > 0) {
-            "已為 $count 個高耗電社群/電商/影音 App 套用治本背景限制與待機降級"
-        } else {
-            "目前高耗電 App 皆已套用推薦限制"
-        }
-        recordAudit(AuditSource.POLICY, msg, "batch applyRecommendedRestrictions($count)", true)
-        refreshFullScan(recordSnapshot = false)
-        msg
     }
 
     suspend fun restoreAllDefaultPolicies(): String = withContext(Dispatchers.IO) {
-        if (!executor.connectionState.value.isReady) {
-            return@withContext "Shizuku 尚未連線，無法執行還原"
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock "Shizuku 尚未連線，無法執行還原"
+            }
+            val restored = policyEngine.restoreAllDefaults()
+            val msg = if (restored > 0) {
+                "已從原始快照完整還原 $restored 個 App 的系統預設權限"
+            } else {
+                "目前所有 App 皆已是系統預設狀態"
+            }
+            recordAudit(AuditSource.RESTORE, msg, "restoreAllDefaults($restored)", true)
+            refreshFullScan(recordSnapshot = false)
+            msg
         }
-        val restored = policyEngine.restoreAllDefaults()
-        val msg = if (restored > 0) {
-            "已從原始快照完整還原 $restored 個 App 的系統預設權限"
-        } else {
-            "目前所有 App 皆已是系統預設狀態"
-        }
-        recordAudit(AuditSource.RESTORE, msg, "restoreAllDefaults($restored)", true)
-        refreshFullScan(recordSnapshot = false)
-        msg
     }
 
     suspend fun setKillMode(mode: KillMode) = prefsRepo.setKillMode(mode)
@@ -413,103 +443,109 @@ class PixelGuardRepository(
     }
 
     suspend fun testRunRule(rule: AutomationRule): String = withContext(Dispatchers.IO) {
-        if (!executor.connectionState.value.isReady) {
-            return@withContext "Shizuku 尚未連線，無法試跑規則"
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock "Shizuku 尚未連線，無法試跑規則"
+            }
+            val prefs = prefsRepo.current()
+            val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
+            val summary = automationEngine.executeRule(
+                rule = rule,
+                apps = apps,
+                allowSystemPowerSaverLinkage = prefs.allowSystemPowerSaverLinkage,
+                allow60HzLinkage = prefs.allow60HzLinkage,
+                onSaveOriginalRefreshRate = { prefsRepo.saveOriginalRefreshRate(it) }
+            )
+            recordAudit(AuditSource.RULE, "手動試跑：$summary", rule.id, true)
+            refreshFullScan(recordSnapshot = true)
+            summary
         }
-        val prefs = prefsRepo.current()
-        val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
-        val summary = automationEngine.executeRule(
-            rule = rule,
-            apps = apps,
-            allowSystemPowerSaverLinkage = prefs.allowSystemPowerSaverLinkage,
-            allow60HzLinkage = prefs.allow60HzLinkage,
-            onSaveOriginalRefreshRate = { prefsRepo.saveOriginalRefreshRate(it) }
-        )
-        recordAudit(AuditSource.RULE, "手動試跑：$summary", rule.id, true)
-        refreshFullScan(recordSnapshot = true)
-        summary
     }
 
     suspend fun evaluateAutomationRules(): List<String> = withContext(Dispatchers.IO) {
-        if (!executor.connectionState.value.isReady) return@withContext emptyList()
-        val prefs = prefsRepo.current()
-        val battery = refreshBatteryOnly()
-        val rules = db.automationRuleDao().getAll().map { it.toDomain() }
-        if (rules.none { it.enabled }) return@withContext emptyList()
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) return@withLock emptyList()
+            val prefs = prefsRepo.current()
+            val battery = refreshBatteryOnly()
+            val rules = db.automationRuleDao().getAll().map { it.toDomain() }
+            if (rules.none { it.enabled }) return@withLock emptyList()
 
-        val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
-        val cal = Calendar.getInstance()
-        val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
+            val cal = Calendar.getInstance()
+            val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
 
-        val outcome = automationEngine.evaluateAndApply(
-            rules = rules,
-            telemetry = battery,
-            apps = apps,
-            currentMinuteOfDay = minuteOfDay,
-            nowMs = System.currentTimeMillis(),
-            allowSystemPowerSaverLinkage = prefs.allowSystemPowerSaverLinkage,
-            allow60HzLinkage = prefs.allow60HzLinkage,
-            savedRefreshRateHz = prefs.savedPeakRefreshRate.takeIf { it > 0f },
-            onSaveOriginalRefreshRate = { prefsRepo.saveOriginalRefreshRate(it) }
-        )
+            val outcome = automationEngine.evaluateAndApply(
+                rules = rules,
+                telemetry = battery,
+                apps = apps,
+                currentMinuteOfDay = minuteOfDay,
+                nowMs = System.currentTimeMillis(),
+                allowSystemPowerSaverLinkage = prefs.allowSystemPowerSaverLinkage,
+                allow60HzLinkage = prefs.allow60HzLinkage,
+                savedRefreshRateHz = prefs.savedPeakRefreshRate.takeIf { it > 0f },
+                onSaveOriginalRefreshRate = { prefsRepo.saveOriginalRefreshRate(it) }
+            )
 
-        outcome.triggeredRules.forEach { db.automationRuleDao().upsert(AutomationRuleEntity.fromDomain(it)) }
-        outcome.deactivatedRules.forEach { db.automationRuleDao().upsert(AutomationRuleEntity.fromDomain(it)) }
-        prefsRepo.setActiveProfileName(outcome.activeProfileName)
+            outcome.triggeredRules.forEach { db.automationRuleDao().upsert(AutomationRuleEntity.fromDomain(it)) }
+            outcome.deactivatedRules.forEach { db.automationRuleDao().upsert(AutomationRuleEntity.fromDomain(it)) }
+            prefsRepo.setActiveProfileName(outcome.activeProfileName)
 
-        outcome.summaryMessages.forEach { msg ->
-            recordAudit(AuditSource.RULE, msg, outcome.activeProfileName, true)
+            outcome.summaryMessages.forEach { msg ->
+                recordAudit(AuditSource.RULE, msg, outcome.activeProfileName, true)
+            }
+            if (outcome.triggeredRules.isNotEmpty() || outcome.deactivatedRules.isNotEmpty()) {
+                refreshFullScan(recordSnapshot = true)
+            }
+            outcome.summaryMessages
         }
-        if (outcome.triggeredRules.isNotEmpty() || outcome.deactivatedRules.isNotEmpty()) {
-            refreshFullScan(recordSnapshot = true)
-        }
-        outcome.summaryMessages
     }
 
     suspend fun runMemoryClean(
         mode: MemoryCleanMode,
         source: AuditSource = AuditSource.MANUAL
     ): Pair<MemoryCleanReport?, String> = withContext(Dispatchers.IO) {
-        if (!executor.connectionState.value.isReady) {
-            return@withContext null to "Shizuku 尚未連線，無法執行記憶體釋放"
-        }
-        val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
-        val report = memoryCleanerEngine.cleanMemory(
-            apps = apps,
-            mode = mode,
-            readCurrentMemory = { refreshMemoryOnly() }
-        )
-        _lastMemoryCleanReport.value = report
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock null to "Shizuku 尚未連線，無法執行記憶體釋放"
+            }
+            val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
+            val report = memoryCleanerEngine.cleanMemory(
+                apps = apps,
+                mode = mode,
+                readCurrentMemory = { refreshMemoryOnly() }
+            )
+            _lastMemoryCleanReport.value = report
 
-        val reclaimedText = if (report.reclaimedMb > 0L) {
-            "釋放約 ${report.reclaimedMb} MB"
-        } else {
-            "已完成快取回收"
-        }
-        val extraText = buildList {
-            if (report.trimmedCount > 0) add("壓縮 ${report.trimmedCount} 個快取")
-            if (report.forceStoppedCount > 0) add("強停 ${report.forceStoppedCount} 個背景")
-        }.joinToString("、")
-        val summary = "${mode.labelZh}完成：$reclaimedText（可用 ${formatGb(report.availableBeforeMb)} → ${formatGb(report.availableAfterMb)}）" +
-            if (extraText.isNotEmpty()) "，$extraText" else ""
-
-        recordAudit(
-            source = source,
-            summary = summary,
-            commandPreview = if (mode == MemoryCleanMode.DEEP) {
-                "send-trim-memory + force-stop(${report.forceStoppedCount}) + am kill-all"
+            val reclaimedText = if (report.reclaimedMb > 0L) {
+                "釋放約 ${report.reclaimedMb} MB"
             } else {
-                "send-trim-memory(${report.trimmedCount}) + am kill-all"
-            },
-            success = report.killedBackgroundCache || report.trimmedCount > 0
-        )
-        if (mode == MemoryCleanMode.DEEP) {
-            refreshFullScan(recordSnapshot = false)
+                "已完成快取回收"
+            }
+            val extraText = buildList {
+                if (report.trimmedCount > 0) add("壓縮 ${report.trimmedCount} 個快取")
+                if (report.forceStoppedCount > 0) add("強停 ${report.forceStoppedCount} 個背景")
+            }.joinToString("、")
+            val summary = "${mode.labelZh}完成：$reclaimedText（可用 ${formatGb(report.availableBeforeMb)} → ${formatGb(report.availableAfterMb)}）" +
+                if (extraText.isNotEmpty()) "，$extraText" else ""
+
+            recordAudit(
+                source = source,
+                summary = summary,
+                commandPreview = if (mode == MemoryCleanMode.DEEP) {
+                    "send-trim-memory + force-stop(${report.forceStoppedCount}) + am kill-all"
+                } else {
+                    "send-trim-memory(${report.trimmedCount}) + am kill-all"
+                },
+                success = report.killedBackgroundCache || report.trimmedCount > 0
+            )
+            if (mode == MemoryCleanMode.DEEP) {
+                refreshFullScan(recordSnapshot = false)
+            }
+            report to summary
         }
-        report to summary
     }
 
-    private fun formatGb(mb: Long): String = "%.2f GB".format(mb / 1024f)
+    private fun formatGb(mb: Long): String = java.lang.String.format(java.util.Locale.US, "%.2f GB", mb / 1024f)
 
     suspend fun checkForOtaUpdateIfAutoEnabled() = withContext(Dispatchers.IO) {
         val prefs = prefsRepo.current()
@@ -630,6 +666,7 @@ class PixelGuardRepository(
                     success = success
                 )
             )
+            db.actionAuditDao().pruneKeepingLatest(300)
         }
     }
 }

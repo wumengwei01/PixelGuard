@@ -556,6 +556,7 @@ private fun PowerTrendCard(history: List<PowerSamplePoint>) {
                         .background(MaterialTheme.colorScheme.surface)
                         .padding(12.dp)
                 ) {
+                    if (size.width <= 1f || size.height <= 1f) return@Canvas
                     val values = history.map { it.dischargeMa.coerceAtLeast(0).toFloat() }
                     val maxVal = (values.maxOrNull() ?: 500f).coerceAtLeast(300f)
                     val stepX = size.width / (values.size - 1).coerceAtLeast(1)

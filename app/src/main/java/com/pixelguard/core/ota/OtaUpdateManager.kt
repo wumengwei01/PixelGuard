@@ -11,6 +11,8 @@ import androidx.core.content.FileProvider
 import com.pixelguard.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.File
@@ -22,7 +24,8 @@ import java.security.MessageDigest
 
 /**
  * Handles online OTA release checking, streamed HTTPS APK download with progress callbacks,
- * SHA-256 integrity verification, and Android 5.0+ FileProvider package installation handoff.
+ * ZIP/APK header & SHA-256 integrity verification, writable storage fallback, and Android 5.0+
+ * FileProvider package installation handoff.
  */
 class OtaUpdateManager(private val context: Context) {
 
@@ -30,6 +33,24 @@ class OtaUpdateManager(private val context: Context) {
         private const val CONNECT_TIMEOUT_MS = 12_000
         private const val READ_TIMEOUT_MS = 25_000
         private const val MAX_REDIRECTS = 6
+        private const val MAX_MANIFEST_BYTES = 2 * 1024 * 1024 // 2 MB cap against malformed responses
+
+        /**
+         * Verifies standard ZIP/APK magic bytes (`PK\x03\x04`) so captive-portal HTML pages
+         * or corrupted responses are rejected before PackageInstaller handoff.
+         */
+        fun hasValidApkZipHeader(firstBytes: ByteArray): Boolean {
+            return firstBytes.size >= 4 &&
+                firstBytes[0] == 0x50.toByte() &&
+                firstBytes[1] == 0x4B.toByte() &&
+                firstBytes[2] == 0x03.toByte() &&
+                firstBytes[3] == 0x04.toByte()
+        }
+
+        fun isAllowedHttpUrl(url: String): Boolean {
+            val lower = url.trim().lowercase()
+            return lower.startsWith("https://") || lower.startsWith("http://")
+        }
     }
 
     suspend fun checkForUpdate(feedUrlInput: String): OtaCheckStatus = withContext(Dispatchers.IO) {
@@ -38,6 +59,7 @@ class OtaUpdateManager(private val context: Context) {
         var sawUnparseableResponse = false
 
         for (url in candidates) {
+            currentCoroutineContext().ensureActive()
             try {
                 val rawBody = fetchTextWithRedirects(url)
                 val release = OtaManifestParser.parseManifest(rawBody)
@@ -84,16 +106,18 @@ class OtaUpdateManager(private val context: Context) {
         release: OtaReleaseInfo,
         onState: (OtaDownloadState) -> Unit
     ): OtaDownloadState = withContext(Dispatchers.IO) {
-        val otaDir = resolveOtaDirectory()
-        otaDir.mkdirs()
+        val otaDir = resolveWritableOtaDirectory()
         // Prune older temporary APKs before downloading
-        otaDir.listFiles()?.forEach { old ->
-            if (old.isFile && (old.name.endsWith(".apk") || old.name.endsWith(".part"))) {
-                old.delete()
+        runCatching {
+            otaDir.listFiles()?.forEach { old ->
+                if (old.isFile && (old.name.endsWith(".apk") || old.name.endsWith(".part"))) {
+                    old.delete()
+                }
             }
         }
 
         val safeName = release.apkFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "PixelGuard-update.apk" }
         val targetFile = File(otaDir, safeName)
         val tmpFile = File(otaDir, "$safeName.part")
 
@@ -117,6 +141,7 @@ class OtaUpdateManager(private val context: Context) {
                 FileOutputStream(tmpFile).use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buf)
                         if (read <= 0) break
                         output.write(buf, 0, read)
@@ -138,6 +163,18 @@ class OtaUpdateManager(private val context: Context) {
             if (downloaded < 100_000L) {
                 tmpFile.delete()
                 val err = OtaDownloadState.Failed("下載檔案異常過小（可能非有效 APK 檔）")
+                onState(err)
+                return@withContext err
+            }
+
+            // Reject HTML captive-portal or corrupted non-ZIP files before SHA-256 / install
+            val headerBytes = ByteArray(4)
+            val headerRead = runCatching {
+                FileInputStream(tmpFile).use { it.read(headerBytes) }
+            }.getOrDefault(0)
+            if (headerRead < 4 || !hasValidApkZipHeader(headerBytes)) {
+                tmpFile.delete()
+                val err = OtaDownloadState.Failed("下載內容非有效 APK 檔案（可能遇到 Wi-Fi 認證頁或檔案損毀）")
                 onState(err)
                 return@withContext err
             }
@@ -250,9 +287,19 @@ class OtaUpdateManager(private val context: Context) {
         return conn.getHeaderField("Content-Length")?.toLongOrNull() ?: conn.contentLength.toLong()
     }
 
-    private fun resolveOtaDirectory(): File {
-        val ext = runCatching { context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
-        return if (ext != null) File(ext, "ota") else File(context.cacheDir, "ota")
+    private fun resolveWritableOtaDirectory(): File {
+        val candidates = listOfNotNull(
+            runCatching { context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()?.let { File(it, "ota") },
+            File(context.filesDir, "ota"),
+            File(context.cacheDir, "ota")
+        )
+        for (dir in candidates) {
+            val ok = runCatching {
+                (dir.exists() || dir.mkdirs()) && dir.canWrite()
+            }.getOrDefault(false)
+            if (ok) return dir
+        }
+        return File(context.cacheDir, "ota").apply { mkdirs() }
     }
 
     private fun fetchTextWithRedirects(url: String): String {
@@ -262,9 +309,24 @@ class OtaUpdateManager(private val context: Context) {
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code")
             }
-            return conn.inputStream.bufferedReader().use { it.readText() }
+            val bytes = BufferedInputStream(conn.inputStream).use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val r = input.read(buf)
+                    if (r <= 0) break
+                    total += r
+                    if (total > MAX_MANIFEST_BYTES) {
+                        throw IllegalStateException("OTA 清單檔案過大")
+                    }
+                    out.write(buf, 0, r)
+                }
+                out.toByteArray()
+            }
+            return bytes.toString(Charsets.UTF_8)
         } finally {
-            conn.disconnect()
+            runCatching { conn.disconnect() }
         }
     }
 
@@ -274,7 +336,13 @@ class OtaUpdateManager(private val context: Context) {
     ): HttpURLConnection {
         var currentUrl = startUrl
         repeat(MAX_REDIRECTS) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            if (!isAllowedHttpUrl(currentUrl)) {
+                throw IllegalArgumentException("不支援的連線協定：$currentUrl")
+            }
+            val rawConn = URL(currentUrl).openConnection()
+            val conn = rawConn as? HttpURLConnection
+                ?: throw IllegalStateException("無法建立 HTTP 連線")
+            conn.apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS

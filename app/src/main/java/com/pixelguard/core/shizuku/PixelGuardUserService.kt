@@ -411,71 +411,95 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
         }
     }
 
-    private fun runCommand(args: List<String>): Pair<Int, String> {
-        var process: java.lang.Process? = null
-        val timedOut = AtomicBoolean(false)
-        val timeoutTask = try {
-            process = ProcessBuilder(args)
-                .redirectErrorStream(true)
-                .start()
-            val p = process
-            val task = watchdogExecutor.schedule({
-                timedOut.set(true)
-                destroyProcessCompat(p)
-            }, CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-
-            val sb = StringBuilder()
-            runCatching {
-                BufferedReader(InputStreamReader(p.inputStream)).use { reader ->
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
-                        if (sb.length < MAX_IPC_CHARS) {
-                            sb.append(line).append('\n')
-                        }
-                    }
-                }
-            }
-
-            val exitCode = runCatching { p.waitFor() }.getOrDefault(-1)
-            task.cancel(false)
-            if (timedOut.get()) {
-                return -1 to "TIMEOUT"
-            }
-            return exitCode to sb.toString().trim()
-        } catch (t: Throwable) {
-            process?.let { destroyProcessCompat(it) }
-            return -1 to (t.message ?: t.javaClass.simpleName)
-        }
+    private fun closeProcessStreams(process: java.lang.Process?) {
+        if (process == null) return
+        runCatching { process.outputStream.close() }
+        runCatching { process.inputStream.close() }
+        runCatching { process.errorStream.close() }
     }
 
-    private fun runFilteredCommand(args: List<String>, predicate: (String) -> Boolean): String {
+    private fun runCommand(args: List<String>): Pair<Int, String> {
         var process: java.lang.Process? = null
+        var task: java.util.concurrent.ScheduledFuture<*>? = null
         val timedOut = AtomicBoolean(false)
         return try {
             process = ProcessBuilder(args)
                 .redirectErrorStream(true)
                 .start()
             val p = process
-            val task = watchdogExecutor.schedule({
+            // Close unused stdin pipe immediately to prevent child waits & FD leaks
+            runCatching { p.outputStream.close() }
+
+            task = watchdogExecutor.schedule({
                 timedOut.set(true)
                 destroyProcessCompat(p)
+                closeProcessStreams(p)
             }, CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
 
             val sb = StringBuilder()
             runCatching {
                 BufferedReader(InputStreamReader(p.inputStream)).use { reader ->
                     var line: String?
+                    var linesRead = 0
                     while (reader.readLine().also { line = it } != null) {
+                        linesRead++
+                        if (sb.length < MAX_IPC_CHARS) {
+                            sb.append(line).append('\n')
+                        }
+                        if (linesRead >= 25_000) break
+                    }
+                }
+            }
+
+            val exitCode = runCatching { p.waitFor() }.getOrDefault(-1)
+            if (timedOut.get()) {
+                -1 to "TIMEOUT"
+            } else {
+                exitCode to sb.toString().trim()
+            }
+        } catch (t: Throwable) {
+            process?.let { destroyProcessCompat(it) }
+            -1 to (t.message ?: t.javaClass.simpleName)
+        } finally {
+            task?.cancel(false)
+            closeProcessStreams(process)
+        }
+    }
+
+    private fun runFilteredCommand(args: List<String>, predicate: (String) -> Boolean): String {
+        var process: java.lang.Process? = null
+        var task: java.util.concurrent.ScheduledFuture<*>? = null
+        val timedOut = AtomicBoolean(false)
+        return try {
+            process = ProcessBuilder(args)
+                .redirectErrorStream(true)
+                .start()
+            val p = process
+            runCatching { p.outputStream.close() }
+
+            task = watchdogExecutor.schedule({
+                timedOut.set(true)
+                destroyProcessCompat(p)
+                closeProcessStreams(p)
+            }, CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
+            val sb = StringBuilder()
+            runCatching {
+                BufferedReader(InputStreamReader(p.inputStream)).use { reader ->
+                    var line: String?
+                    var linesRead = 0
+                    while (reader.readLine().also { line = it } != null) {
+                        linesRead++
                         val l = line ?: continue
                         if (sb.length < MAX_IPC_CHARS && predicate(l)) {
                             sb.append(l).append('\n')
                         }
+                        if (linesRead >= 60_000) break
                     }
                 }
             }
 
             runCatching { p.waitFor() }
-            task.cancel(false)
             if (timedOut.get()) {
                 destroyProcessCompat(p)
             }
@@ -483,6 +507,9 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
         } catch (_: Throwable) {
             process?.let { destroyProcessCompat(it) }
             ""
+        } finally {
+            task?.cancel(false)
+            closeProcessStreams(process)
         }
     }
 }
