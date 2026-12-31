@@ -1,5 +1,7 @@
 package com.pixelguard.core.ota
 
+import java.util.Locale
+
 data class OtaReleaseInfo(
     val versionCode: Int,
     val versionName: String,
@@ -26,7 +28,18 @@ sealed interface OtaDownloadState {
         val percent: Int,
         val downloadedBytes: Long,
         val totalBytes: Long
-    ) : OtaDownloadState
+    ) : OtaDownloadState {
+        fun formatProgressLabel(): String {
+            val pct = percent.coerceIn(0, 100)
+            val dlMb = String.format(Locale.US, "%.1f", downloadedBytes / (1024f * 1024f))
+            return if (totalBytes > 0L) {
+                val totalMb = String.format(Locale.US, "%.1f", totalBytes / (1024f * 1024f))
+                "下載中 $pct%（$dlMb / $totalMb MB）"
+            } else {
+                "下載中 $pct%（$dlMb MB）"
+            }
+        }
+    }
     data object Verifying : OtaDownloadState
     data class ReadyToInstall(val filePath: String, val release: OtaReleaseInfo) : OtaDownloadState
     data class Failed(val message: String) : OtaDownloadState

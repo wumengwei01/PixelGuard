@@ -1,5 +1,6 @@
 package com.pixelguard
 
+import com.pixelguard.core.ota.OtaDownloadState
 import com.pixelguard.core.ota.OtaManifestParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,5 +89,17 @@ class OtaManifestParserTest {
         assertEquals("效能最佳化", release.changelog)
         assertTrue(OtaManifestParser.compareSemVer("1.1.0", "1.0.9") > 0)
         assertEquals(0, OtaManifestParser.compareSemVer("v1.0.5", "1.0.5-debug"))
+    }
+
+    @Test
+    fun downloadProgressLabelFormatsSafelyWithPercentAndMb() {
+        val start = OtaDownloadState.Downloading(0, 0L, 1_572_864L)
+        assertEquals("下載中 0%（0.0 / 1.5 MB）", start.formatProgressLabel())
+
+        val mid = OtaDownloadState.Downloading(53, 838_860L, 1_572_864L)
+        assertEquals("下載中 53%（0.8 / 1.5 MB）", mid.formatProgressLabel())
+
+        val unknownTotal = OtaDownloadState.Downloading(10, 524_288L, 0L)
+        assertEquals("下載中 10%（0.5 MB）", unknownTotal.formatProgressLabel())
     }
 }

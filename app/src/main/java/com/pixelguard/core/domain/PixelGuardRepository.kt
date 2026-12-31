@@ -528,6 +528,9 @@ class PixelGuardRepository(
             return@withContext status
         }
         _otaCheckStatus.value = status
+        if (status is OtaCheckStatus.UpdateAvailable && _otaDownloadState.value is OtaDownloadState.Failed) {
+            _otaDownloadState.value = OtaDownloadState.Idle
+        }
         if (!silent) {
             val summary = when (status) {
                 is OtaCheckStatus.UpdateAvailable -> "發現新版本 v${status.release.versionName}"
@@ -556,7 +559,9 @@ class PixelGuardRepository(
                         release.apkFileName,
                         true
                     )
-                    val (_, installMsg) = otaManager.launchApkInstaller(state.filePath)
+                    val (_, installMsg) = withContext(Dispatchers.Main) {
+                        otaManager.launchApkInstaller(state.filePath)
+                    }
                     installMsg
                 }
                 is OtaDownloadState.Failed -> {

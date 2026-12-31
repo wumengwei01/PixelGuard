@@ -636,9 +636,7 @@ private fun OtaUpdateCard(
                                                 .clip(CircleShape)
                                         )
                                         Text(
-                                            text = "下載中 ${otaDownload.percent}%（%.1f MB）".format(
-                                                otaDownload.downloadedBytes / (1024f * 1024f)
-                                            ),
+                                            text = otaDownload.formatProgressLabel(),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
