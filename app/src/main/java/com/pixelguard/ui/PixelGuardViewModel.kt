@@ -1,0 +1,437 @@
+package com.pixelguard.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.pixelguard.core.data.PixelGuardPreferences
+import com.pixelguard.core.domain.PixelGuardRepository
+import com.pixelguard.core.model.AuditLogEntry
+import com.pixelguard.core.model.AuditSource
+import com.pixelguard.core.model.AutomationRule
+import com.pixelguard.core.model.BatteryTelemetry
+import com.pixelguard.core.model.CapabilityCheck
+import com.pixelguard.core.model.DeviceProfile
+import com.pixelguard.core.model.KillMode
+import com.pixelguard.core.model.ManagedAppInfo
+import com.pixelguard.core.model.MemoryCleanMode
+import com.pixelguard.core.model.MemoryCleanReport
+import com.pixelguard.core.model.MemoryTelemetry
+import com.pixelguard.core.model.PowerSamplePoint
+import com.pixelguard.core.model.ShizukuConnectionState
+import com.pixelguard.core.model.StandbyBucket
+import com.pixelguard.core.model.TriggerType
+import com.pixelguard.core.ota.OtaCheckStatus
+import com.pixelguard.core.ota.OtaDownloadState
+import com.pixelguard.core.ota.OtaReleaseInfo
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+enum class AppListFilter(val labelZh: String) {
+    ALL("全部"),
+    RUNNING("活躍背景"),
+    LOCKED("已鎖定"),
+    RESTRICTED("已鎖定喚醒"),
+    WHITELIST("白名單保護")
+}
+
+data class PixelGuardUiState(
+    val device: DeviceProfile = DeviceProfile(),
+    val shizuku: ShizukuConnectionState = ShizukuConnectionState(),
+    val battery: BatteryTelemetry = BatteryTelemetry(),
+    val memory: MemoryTelemetry = MemoryTelemetry(),
+    val memoryCleanMode: MemoryCleanMode = MemoryCleanMode.STANDARD,
+    val lastMemoryClean: MemoryCleanReport? = null,
+    val otaStatus: OtaCheckStatus = OtaCheckStatus.Idle,
+    val otaDownload: OtaDownloadState = OtaDownloadState.Idle,
+    val preferences: PixelGuardPreferences = PixelGuardPreferences(),
+    val apps: List<ManagedAppInfo> = emptyList(),
+    val rules: List<AutomationRule> = emptyList(),
+    val auditLogs: List<AuditLogEntry> = emptyList(),
+    val powerHistory: List<PowerSamplePoint> = emptyList(),
+    val capabilities: List<CapabilityCheck> = emptyList(),
+    val isScanning: Boolean = false,
+    val isBusyAction: Boolean = false,
+    val searchQuery: String = "",
+    val appFilter: AppListFilter = AppListFilter.ALL
+)
+
+class PixelGuardViewModel(
+    private val repository: PixelGuardRepository
+) : ViewModel() {
+
+    private val _searchQuery = MutableStateFlow("")
+    private val _appFilter = MutableStateFlow(AppListFilter.ALL)
+    private val _memoryCleanMode = MutableStateFlow(MemoryCleanMode.STANDARD)
+    private val _isBusyAction = MutableStateFlow(false)
+
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    private var foregroundPollingJob: Job? = null
+
+    private val coreFlows = combine(
+        repository.shizukuState,
+        repository.batteryTelemetry,
+        repository.preferences,
+        repository.managedApps,
+        repository.isScanning
+    ) { shizuku, battery, prefs, apps, scanning ->
+        CoreSnapshot(shizuku, battery, prefs, apps, scanning)
+    }
+
+    private val secondaryFlows = combine(
+        repository.rules,
+        repository.auditLogs,
+        repository.powerHistory,
+        _searchQuery,
+        _appFilter
+    ) { rules, logs, history, query, filter ->
+        SecondarySnapshot(rules, logs, history, query, filter)
+    }
+
+    private val memoryAndOtaFlows = combine(
+        repository.memoryTelemetry,
+        _memoryCleanMode,
+        repository.lastMemoryCleanReport,
+        repository.otaCheckStatus,
+        repository.otaDownloadState
+    ) { mem, mode, report, otaStatus, otaDownload ->
+        MemoryAndOtaSnapshot(mem, mode, report, otaStatus, otaDownload)
+    }
+
+    val uiState: StateFlow<PixelGuardUiState> = combine(
+        coreFlows,
+        secondaryFlows,
+        memoryAndOtaFlows,
+        _isBusyAction
+    ) { core, sec, aux, busy ->
+        PixelGuardUiState(
+            device = repository.deviceProfile,
+            shizuku = core.shizuku,
+            battery = core.battery,
+            memory = aux.telemetry,
+            memoryCleanMode = aux.mode,
+            lastMemoryClean = aux.lastReport,
+            otaStatus = aux.otaStatus,
+            otaDownload = aux.otaDownload,
+            preferences = core.prefs,
+            apps = core.apps,
+            rules = sec.rules,
+            auditLogs = sec.logs,
+            powerHistory = sec.history,
+            capabilities = repository.getCapabilityChecks(),
+            isScanning = core.scanning,
+            isBusyAction = busy,
+            searchQuery = sec.query,
+            appFilter = sec.filter
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = PixelGuardUiState(
+            device = repository.deviceProfile,
+            capabilities = repository.getCapabilityChecks()
+        )
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.initializeDefaults()
+            repository.refreshShizuku()
+            repository.refreshFullScan(recordSnapshot = true)
+            repository.checkForOtaUpdateIfAutoEnabled()
+        }
+        viewModelScope.launch {
+            var wasReady = false
+            repository.shizukuState.collect { st ->
+                if (st.isReady && !wasReady) {
+                    wasReady = true
+                    repository.refreshFullScan(recordSnapshot = true)
+                } else if (!st.isReady) {
+                    wasReady = false
+                }
+            }
+        }
+    }
+
+    fun startForegroundTelemetry() {
+        if (foregroundPollingJob?.isActive == true) return
+        foregroundPollingJob = viewModelScope.launch {
+            var tick = 0
+            while (isActive) {
+                repository.refreshShizuku()
+                repository.refreshBatteryOnly()
+                repository.refreshMemoryOnly()
+                if (tick % 5 == 0) {
+                    repository.refreshFullScan(recordSnapshot = tick % 10 == 0)
+                }
+                tick++
+                delay(3_000L)
+            }
+        }
+    }
+
+    fun stopForegroundTelemetry() {
+        foregroundPollingJob?.cancel()
+        foregroundPollingJob = null
+    }
+
+    fun refreshNow() {
+        viewModelScope.launch {
+            repository.refreshShizuku()
+            repository.refreshFullScan(recordSnapshot = true)
+        }
+    }
+
+    fun requestShizukuPermission() {
+        repository.requestShizukuPermission()
+    }
+
+    fun setKillMode(mode: KillMode) {
+        viewModelScope.launch { repository.setKillMode(mode) }
+    }
+
+    fun setMemoryCleanMode(mode: MemoryCleanMode) {
+        _memoryCleanMode.value = mode
+    }
+
+    fun executeOneTapKill() {
+        val mode = uiState.value.preferences.killMode
+        runBusyAction {
+            val (_, msg) = repository.runOneTapKill(mode, AuditSource.MANUAL)
+            _snackbarEvents.tryEmit(msg)
+        }
+    }
+
+    fun executeMemoryClean() {
+        val mode = _memoryCleanMode.value
+        runBusyAction {
+            val (_, msg) = repository.runMemoryClean(mode, AuditSource.MANUAL)
+            _snackbarEvents.tryEmit(msg)
+        }
+    }
+
+    fun forceStopSingle(app: ManagedAppInfo) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.forceStopSingle(app))
+        }
+    }
+
+    fun forceStopAndLockSingle(app: ManagedAppInfo) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.forceStopAndLockSingle(app))
+        }
+    }
+
+    fun unlockSingleApp(app: ManagedAppInfo) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.unlockSingleApp(app))
+        }
+    }
+
+    fun unlockAllLockedApps() {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.unlockAllLockedApps())
+        }
+    }
+
+    fun setAppBackgroundRestricted(app: ManagedAppInfo, restricted: Boolean) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.setAppBackgroundRestricted(app, restricted))
+        }
+    }
+
+    fun setAppWakeLockRestricted(app: ManagedAppInfo, restricted: Boolean) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.setAppWakeLockRestricted(app, restricted))
+        }
+    }
+
+    fun setAppStandbyBucket(app: ManagedAppInfo, bucket: StandbyBucket) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.setAppStandbyBucket(app, bucket))
+        }
+    }
+
+    fun toggleWhitelist(app: ManagedAppInfo) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.toggleWhitelist(app))
+        }
+    }
+
+    fun applyRecommendedPolicies() {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.applyRecommendedPolicies())
+        }
+    }
+
+    fun restoreAllDefaults() {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.restoreAllDefaultPolicies())
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setAppFilter(filter: AppListFilter) {
+        _appFilter.value = filter
+    }
+
+    fun toggleRuleEnabled(rule: AutomationRule) {
+        viewModelScope.launch {
+            repository.toggleRuleEnabled(rule)
+        }
+    }
+
+    fun testRunRule(rule: AutomationRule) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.testRunRule(rule))
+        }
+    }
+
+    fun addCustomRule(
+        name: String,
+        triggerType: TriggerType,
+        batteryThreshold: Int,
+        thermalThreshold: Float,
+        killMode: KillMode,
+        restrictBucket: Boolean,
+        restrictBgOps: Boolean,
+        enablePowerSaver: Boolean
+    ) {
+        viewModelScope.launch {
+            val rule = AutomationRule(
+                id = "custom_${System.currentTimeMillis()}",
+                name = name.ifBlank { "自訂省電規則" },
+                enabled = true,
+                triggerType = triggerType,
+                batteryThresholdPercent = batteryThreshold,
+                thermalThresholdC = thermalThreshold,
+                killMode = killMode,
+                applyRestrictedBucket = restrictBucket,
+                restrictBackgroundOps = restrictBgOps,
+                enableSystemPowerSaver = enablePowerSaver
+            )
+            repository.upsertRule(rule)
+            _snackbarEvents.tryEmit("已新增規則「${rule.name}」")
+        }
+    }
+
+    fun deleteCustomRule(ruleId: String) {
+        viewModelScope.launch {
+            repository.deleteRule(ruleId)
+            _snackbarEvents.tryEmit("已刪除規則")
+        }
+    }
+
+    fun setSystemPowerSaverLinkage(enabled: Boolean) {
+        viewModelScope.launch { repository.setSystemPowerSaverLinkage(enabled) }
+    }
+
+    fun set60HzLinkage(enabled: Boolean) {
+        viewModelScope.launch { repository.set60HzLinkage(enabled) }
+    }
+
+    fun setAutoCheckOta(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAutoCheckOtaEnabled(enabled)
+            _snackbarEvents.tryEmit(if (enabled) "已開啟背景 OTA 推送更新檢查" else "已關閉背景 OTA 自動檢查")
+        }
+    }
+
+    fun saveOtaFeedUrl(url: String) {
+        viewModelScope.launch {
+            repository.setOtaFeedUrl(url)
+            _snackbarEvents.tryEmit("已更新 OTA 來源設定")
+        }
+    }
+
+    fun checkForOtaUpdate() {
+        viewModelScope.launch {
+            val status = repository.checkForOtaUpdate(silent = false)
+            when (status) {
+                is OtaCheckStatus.UpdateAvailable ->
+                    _snackbarEvents.tryEmit("發現新版本 v${status.release.versionName}！")
+                is OtaCheckStatus.UpToDate ->
+                    _snackbarEvents.tryEmit("目前已是最新版本 v${status.currentVersion}")
+                is OtaCheckStatus.Error ->
+                    _snackbarEvents.tryEmit(status.message)
+                else -> Unit
+            }
+        }
+    }
+
+    fun downloadAndInstallOta(release: OtaReleaseInfo) {
+        viewModelScope.launch {
+            val msg = repository.downloadAndInstallOta(release)
+            _snackbarEvents.tryEmit(msg)
+        }
+    }
+
+    fun installDownloadedOta(filePath: String) {
+        val msg = repository.installDownloadedOta(filePath)
+        _snackbarEvents.tryEmit(msg)
+    }
+
+    fun clearAuditLogs() {
+        viewModelScope.launch {
+            repository.clearAuditLogs()
+            _snackbarEvents.tryEmit("已清除稽核日誌")
+        }
+    }
+
+    private fun runBusyAction(block: suspend () -> Unit) {
+        if (_isBusyAction.value) return
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            try {
+                block()
+            } finally {
+                _isBusyAction.value = false
+            }
+        }
+    }
+
+    private data class CoreSnapshot(
+        val shizuku: ShizukuConnectionState,
+        val battery: BatteryTelemetry,
+        val prefs: PixelGuardPreferences,
+        val apps: List<ManagedAppInfo>,
+        val scanning: Boolean
+    )
+
+    private data class SecondarySnapshot(
+        val rules: List<AutomationRule>,
+        val logs: List<AuditLogEntry>,
+        val history: List<PowerSamplePoint>,
+        val query: String,
+        val filter: AppListFilter
+    )
+
+    private data class MemoryAndOtaSnapshot(
+        val telemetry: MemoryTelemetry,
+        val mode: MemoryCleanMode,
+        val lastReport: MemoryCleanReport?,
+        val otaStatus: OtaCheckStatus,
+        val otaDownload: OtaDownloadState
+    )
+
+    class Factory(private val repository: PixelGuardRepository) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return PixelGuardViewModel(repository) as T
+        }
+    }
+}

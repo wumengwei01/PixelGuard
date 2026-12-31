@@ -1,0 +1,11 @@
+{
+  "versionCode": 6,
+  "versionName": "1.0.5",
+  "apkFileName": "PixelGuard-v1.0.5.apk",
+  "apkUrl": "https://github.com/wumengwei01/PixelGuard/releases/download/v1.0.5/PixelGuard-v1.0.5.apk",
+  "apkSizeBytes": 3043640,
+  "sha256": "3b43ebea54abdb14f8708d8cc2efd233f08081a41539ad9bf4dc66479eb7e8bf",
+  "publishedAt": "2026-12-31T14:16:00Z",
+  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.5",
+  "changelog": "PixelGuard v1.0.5 更新內容：\n• 新增 OTA 線上推送更新引擎（支援 GitHub Releases、自訂 latest.json 與 Google Drive 連結）\n• 新增背景定時檢查（每 6 小時自動檢查並發送高優先度更新推播通知）\n• 新增 App 頂部更新提示橫幅與「設定」分頁內建更新卡片\n• 支援串流下載進度條、SHA-256 檔案完整性校驗與 FileProvider 一鍵安裝\n• 保留所有 Pixel / POCO HyperOS 深度強制停止並鎖定、RAM/zRAM 記憶體清理與自動化省電規則"
+}

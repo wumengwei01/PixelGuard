@@ -1,0 +1,249 @@
+package com.pixelguard.core.ota
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.pixelguard.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+/**
+ * Handles online OTA release checking, streamed HTTPS APK download with progress callbacks,
+ * SHA-256 integrity verification, and Android FileProvider package installation handoff.
+ */
+class OtaUpdateManager(private val context: Context) {
+
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 12_000
+        private const val READ_TIMEOUT_MS = 25_000
+        private const val MAX_REDIRECTS = 6
+    }
+
+    suspend fun checkForUpdate(feedUrlInput: String): OtaCheckStatus = withContext(Dispatchers.IO) {
+        val url = OtaManifestParser.normalizeFeedUrl(feedUrlInput)
+        try {
+            val rawBody = fetchTextWithRedirects(url)
+            val release = OtaManifestParser.parseManifest(rawBody)
+                ?: return@withContext OtaCheckStatus.Error("無法解析更新清單格式（確認 Release 已附帶 .apk 檔案）")
+
+            val hasUpdate = OtaManifestParser.isNewerVersion(
+                remote = release,
+                currentVersionCode = BuildConfig.VERSION_CODE,
+                currentVersionName = BuildConfig.VERSION_NAME
+            )
+            if (hasUpdate) {
+                OtaCheckStatus.UpdateAvailable(release)
+            } else {
+                OtaCheckStatus.UpToDate(
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    checkedAtMs = System.currentTimeMillis()
+                )
+            }
+        } catch (t: Throwable) {
+            val msg = when {
+                t.message?.contains("404") == true -> "找不到更新發布頁（HTTP 404，請確認儲存庫已建立 Release）"
+                t.message?.contains("403") == true -> "更新伺服器暫時限流（HTTP 403），請稍後再試"
+                else -> "檢查更新失敗：${t.message ?: t.javaClass.simpleName}"
+            }
+            OtaCheckStatus.Error(msg)
+        }
+    }
+
+    suspend fun downloadAndVerifyApk(
+        release: OtaReleaseInfo,
+        onState: (OtaDownloadState) -> Unit
+    ): OtaDownloadState = withContext(Dispatchers.IO) {
+        val otaDir = resolveOtaDirectory()
+        otaDir.mkdirs()
+        // Prune older temporary APKs before downloading
+        otaDir.listFiles()?.forEach { old ->
+            if (old.isFile && old.name.endsWith(".apk")) old.delete()
+        }
+
+        val safeName = release.apkFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val targetFile = File(otaDir, safeName)
+        val tmpFile = File(otaDir, "$safeName.part")
+
+        try {
+            onState(OtaDownloadState.Downloading(0, 0L, release.apkSizeBytes))
+            val conn = openConnectionFollowingRedirects(release.apkUrl)
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.disconnect()
+                val err = OtaDownloadState.Failed("下載 APK 失敗（HTTP $code）")
+                onState(err)
+                return@withContext err
+            }
+
+            val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
+            var downloaded = 0L
+            var lastReportedPct = -1
+
+            BufferedInputStream(conn.inputStream).use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        output.write(buf, 0, read)
+                        downloaded += read
+                        val pct = if (totalBytes > 0L) {
+                            ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                        } else {
+                            0
+                        }
+                        if (pct != lastReportedPct) {
+                            lastReportedPct = pct
+                            onState(OtaDownloadState.Downloading(pct, downloaded, totalBytes))
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            conn.disconnect()
+
+            if (downloaded < 100_000L) {
+                tmpFile.delete()
+                val err = OtaDownloadState.Failed("下載檔案異常過小（可能非有效 APK 檔）")
+                onState(err)
+                return@withContext err
+            }
+
+            // SHA-256 verification if provided in release metadata
+            if (!release.sha256.isNullOrBlank()) {
+                onState(OtaDownloadState.Verifying)
+                val actualHash = computeSha256(tmpFile)
+                if (!actualHash.equals(release.sha256, ignoreCase = true)) {
+                    tmpFile.delete()
+                    val err = OtaDownloadState.Failed("APK SHA-256 校驗不符，已中止安裝以確保安全")
+                    onState(err)
+                    return@withContext err
+                }
+            }
+
+            if (targetFile.exists()) targetFile.delete()
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+
+            val ready = OtaDownloadState.ReadyToInstall(targetFile.absolutePath, release)
+            onState(ready)
+            ready
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            val err = OtaDownloadState.Failed("下載失敗：${t.message ?: t.javaClass.simpleName}")
+            onState(err)
+            err
+        }
+    }
+
+    /**
+     * Hands the verified APK to Android's native PackageInstaller via FileProvider.
+     * If unknown-app-sources permission is not yet granted for PixelGuard, opens the permission page.
+     */
+    fun launchApkInstaller(apkFilePath: String): Pair<Boolean, String> {
+        val file = File(apkFilePath)
+        if (!file.exists()) {
+            return false to "找不到已下載的更新安裝檔，請重新下載"
+        }
+
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(settingsIntent) }
+            return false to "請先允許 PixelGuard「安裝未知應用程式」，授權後再點一次「立即安裝」"
+        }
+
+        return try {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(installIntent)
+            true to "已開啟系統更新安裝程式"
+        } catch (t: Throwable) {
+            false to "無法啟動安裝程式：${t.message ?: t.javaClass.simpleName}"
+        }
+    }
+
+    private fun resolveOtaDirectory(): File {
+        val ext = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        return if (ext != null) File(ext, "ota") else File(context.cacheDir, "ota")
+    }
+
+    private fun fetchTextWithRedirects(url: String): String {
+        val conn = openConnectionFollowingRedirects(url, acceptJson = true)
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code")
+            }
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun openConnectionFollowingRedirects(
+        startUrl: String,
+        acceptJson: Boolean = false
+    ): HttpURLConnection {
+        var currentUrl = startUrl
+        repeat(MAX_REDIRECTS) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "PixelGuard-OTA/${BuildConfig.VERSION_NAME}")
+                if (acceptJson) {
+                    setRequestProperty("Accept", "application/vnd.github+json, application/json")
+                }
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) throw IllegalStateException("HTTP $code without Location")
+                currentUrl = URL(URL(currentUrl), loc).toString()
+            } else {
+                return conn
+            }
+        }
+        throw IllegalStateException("Too many redirects")
+    }
+
+    private fun computeSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { fis ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val read = fis.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}
