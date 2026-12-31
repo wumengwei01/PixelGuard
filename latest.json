@@ -1,11 +1,11 @@
 {
-  "versionCode": 7,
-  "versionName": "1.0.6",
-  "apkFileName": "PixelGuard-v1.0.6.apk",
-  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.0.6.apk",
-  "apkSizeBytes": 1595599,
-  "sha256": "adc10c1c5de03c77075fff814c39c906034c83b0c4ae9371f6cf73e64f29ade7",
-  "publishedAt": "2026-12-31T14:46:00Z",
-  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.6",
-  "changelog": "PixelGuard v1.0.6（穩定性更新 + 全面支援 Android 5.0+）：\n• 支援範圍擴展至 Android 5.0 (API 21) ～ Android 16+，補齊 v1+v2 雙簽章與 5 種解析度傳統桌面圖示\n• 修復多項低版本相容性閃退（NotificationChannel、PendingIntent、POST_NOTIFICATIONS、FileProvider 授權、contentLengthLong、Thermal/SOC/Category/Dialer API 分級與 Android 5-8 指令相容）\n• 重寫 Shizuku 特權命令執行引擎：加入跨版本看門狗逾時機制、Binder 12 秒上限與 DeadObjectException 自動斷線重連\n• 新增掃描與 OTA 下載並發互斥鎖（Mutex）、ViewModel/Worker 全域例外防護，並改用輕量套件查詢避免 TransactionTooLargeException\n• 修復點擊 OTA 更新通知於 App 已開啟時未自動切換至設定分頁的問題"
+  "versionCode": 8,
+  "versionName": "1.0.7",
+  "apkFileName": "PixelGuard-v1.0.7.apk",
+  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.0.7.apk",
+  "apkSizeBytes": 1596087,
+  "sha256": "5e07d3c984a7185f946aa420d117783b0e077bd5e1fed4a35436c8659dce242c",
+  "publishedAt": "2026-12-31T14:56:00Z",
+  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.7",
+  "changelog": "PixelGuard v1.0.7（緊急修補 OTA 程式內下載閃退 + Android 5.0+ 全相容）：\n• 修復點擊「立即下載並安裝」時因進度字串未轉義 % 觸發 UnknownFormatConversionException 導致閃退的問題\n• 下載完成改於主執行緒（Dispatchers.Main）啟動系統安裝器，並擴大 FileProvider 路徑相容所有 OEM 機型\n• 完整包含 v1.0.6 全部穩定性強化與 Android 5.0 (API 21) ～ Android 16+ 支援（v1+v2 雙簽章）"
 }
