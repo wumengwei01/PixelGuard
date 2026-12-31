@@ -12,11 +12,15 @@ class OtaManifestParserTest {
     @Test
     fun normalizeFeedUrlHandlesGitHubShorthandFullUrlDriveAndDirectJson() {
         assertEquals(
-            "https://api.github.com/repos/wumengwei01/PixelGuard/releases/latest",
-            OtaManifestParser.normalizeFeedUrl("wumengwei01/PixelGuard")
+            listOf(
+                "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/latest.json",
+                "https://api.github.com/repos/wumengwei01/PixelGuard/releases/latest",
+                "https://raw.githubusercontent.com/wumengwei01/PixelGuard/main/ota/latest.json"
+            ),
+            OtaManifestParser.resolveCandidateFeedUrls("wumengwei01/PixelGuard")
         )
         assertEquals(
-            "https://api.github.com/repos/wumengwei01/PixelGuard/releases/latest",
+            "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/latest.json",
             OtaManifestParser.normalizeFeedUrl("https://github.com/wumengwei01/PixelGuard")
         )
         assertEquals(

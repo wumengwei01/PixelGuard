@@ -30,33 +30,49 @@ class OtaUpdateManager(private val context: Context) {
     }
 
     suspend fun checkForUpdate(feedUrlInput: String): OtaCheckStatus = withContext(Dispatchers.IO) {
-        val url = OtaManifestParser.normalizeFeedUrl(feedUrlInput)
-        try {
-            val rawBody = fetchTextWithRedirects(url)
-            val release = OtaManifestParser.parseManifest(rawBody)
-                ?: return@withContext OtaCheckStatus.Error("無法解析更新清單格式（確認 Release 已附帶 .apk 檔案）")
+        val candidates = OtaManifestParser.resolveCandidateFeedUrls(feedUrlInput)
+        var lastError: Throwable? = null
+        var sawUnparseableResponse = false
 
-            val hasUpdate = OtaManifestParser.isNewerVersion(
-                remote = release,
-                currentVersionCode = BuildConfig.VERSION_CODE,
-                currentVersionName = BuildConfig.VERSION_NAME
-            )
-            if (hasUpdate) {
-                OtaCheckStatus.UpdateAvailable(release)
-            } else {
-                OtaCheckStatus.UpToDate(
-                    currentVersion = BuildConfig.VERSION_NAME,
-                    checkedAtMs = System.currentTimeMillis()
-                )
+        for (url in candidates) {
+            try {
+                val rawBody = fetchTextWithRedirects(url)
+                val release = OtaManifestParser.parseManifest(rawBody)
+                if (release != null) {
+                    val hasUpdate = OtaManifestParser.isNewerVersion(
+                        remote = release,
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        currentVersionName = BuildConfig.VERSION_NAME
+                    )
+                    return@withContext if (hasUpdate) {
+                        OtaCheckStatus.UpdateAvailable(release)
+                    } else {
+                        OtaCheckStatus.UpToDate(
+                            currentVersion = BuildConfig.VERSION_NAME,
+                            checkedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                } else {
+                    sawUnparseableResponse = true
+                }
+            } catch (t: Throwable) {
+                lastError = t
             }
-        } catch (t: Throwable) {
-            val msg = when {
-                t.message?.contains("404") == true -> "找不到更新發布頁（HTTP 404，請確認儲存庫已建立 Release）"
-                t.message?.contains("403") == true -> "更新伺服器暫時限流（HTTP 403），請稍後再試"
-                else -> "檢查更新失敗：${t.message ?: t.javaClass.simpleName}"
-            }
-            OtaCheckStatus.Error(msg)
         }
+
+        val msg = when {
+            sawUnparseableResponse && lastError == null ->
+                "無法解析更新清單格式（確認 Release 或 ota/latest.json 包含有效 APK 下載連結）"
+            lastError?.message?.contains("404") == true ->
+                "找不到更新發布頁（HTTP 404，請確認儲存庫已發布 OTA 清單或 Release）"
+            lastError?.message?.contains("403") == true ->
+                "更新伺服器暫時限流（HTTP 403），請稍後再試"
+            lastError != null ->
+                "檢查更新失敗：${lastError.message ?: lastError.javaClass.simpleName}"
+            else ->
+                "無法解析更新清單格式"
+        }
+        OtaCheckStatus.Error(msg)
     }
 
     suspend fun downloadAndVerifyApk(

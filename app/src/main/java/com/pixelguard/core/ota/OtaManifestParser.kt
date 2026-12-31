@@ -18,7 +18,7 @@ import kotlinx.serialization.json.longOrNull
 object OtaManifestParser {
 
     const val DEFAULT_GITHUB_REPO = "wumengwei01/PixelGuard"
-    const val DEFAULT_OTA_FEED_URL = "https://api.github.com/repos/$DEFAULT_GITHUB_REPO/releases/latest"
+    const val DEFAULT_OTA_FEED_URL = "https://raw.githubusercontent.com/$DEFAULT_GITHUB_REPO/ota/latest.json"
 
     private val json = Json { ignoreUnknownKeys = true }
     private val OWNER_REPO_REGEX = Regex("""^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$""")
@@ -27,29 +27,47 @@ object OtaManifestParser {
     private val SHA256_REGEX = Regex("""(?i)(?:sha-?256\s*[:=]\s*`?)([0-9a-f]{64})""")
     private val VERSION_CODE_REGEX = Regex("""(?i)versionCode\s*[:=]\s*(\d+)""")
 
-    fun normalizeFeedUrl(rawInput: String): String {
+    /**
+     * Resolves ordered candidate manifest URLs for resilience:
+     * For GitHub repositories, checks the CDN-backed `ota` branch `latest.json` first
+     * (no 60 req/hr unauthenticated API rate limit on mobile networks), then falls back
+     * to GitHub Releases API and `main/ota/latest.json`.
+     */
+    fun resolveCandidateFeedUrls(rawInput: String): List<String> {
         val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return DEFAULT_OTA_FEED_URL
-
-        if (OWNER_REPO_REGEX.matches(trimmed)) {
-            return "https://api.github.com/repos/$trimmed/releases/latest"
+        val repoSpec = when {
+            trimmed.isEmpty() -> DEFAULT_GITHUB_REPO
+            OWNER_REPO_REGEX.matches(trimmed) -> trimmed
+            else -> {
+                val ghMatch = GITHUB_URL_REGEX.find(trimmed)
+                if (ghMatch != null) {
+                    val owner = ghMatch.groupValues[1]
+                    val repo = ghMatch.groupValues[2].removeSuffix(".git")
+                    "$owner/$repo"
+                } else {
+                    null
+                }
+            }
         }
-
-        val ghMatch = GITHUB_URL_REGEX.find(trimmed)
-        if (ghMatch != null) {
-            val owner = ghMatch.groupValues[1]
-            val repo = ghMatch.groupValues[2].removeSuffix(".git")
-            return "https://api.github.com/repos/$owner/$repo/releases/latest"
+        if (repoSpec != null) {
+            return listOf(
+                "https://raw.githubusercontent.com/$repoSpec/ota/latest.json",
+                "https://api.github.com/repos/$repoSpec/releases/latest",
+                "https://raw.githubusercontent.com/$repoSpec/main/ota/latest.json"
+            )
         }
 
         val driveMatch = DRIVE_FILE_REGEX.find(trimmed)
         if (driveMatch != null) {
             val fileId = driveMatch.groupValues[1]
-            return "https://drive.google.com/uc?export=download&id=$fileId"
+            return listOf("https://drive.google.com/uc?export=download&id=$fileId")
         }
 
-        return trimmed
+        return listOf(trimmed)
     }
+
+    fun normalizeFeedUrl(rawInput: String): String =
+        resolveCandidateFeedUrls(rawInput).first()
 
     fun parseManifest(rawJson: String): OtaReleaseInfo? {
         val root = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
