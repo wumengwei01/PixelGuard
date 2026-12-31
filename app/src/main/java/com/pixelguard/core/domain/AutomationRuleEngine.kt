@@ -165,7 +165,11 @@ class AutomationRuleEngine(
             }
 
             if (conditionMet) {
-                val shouldFire = !rule.isActiveNow && !isInCooldown(rule, nowMs)
+                val shouldFire = if (rule.triggerType == TriggerType.CHARGING_STATE) {
+                    !rule.isActiveNow
+                } else {
+                    !rule.isActiveNow && !isInCooldown(rule, nowMs)
+                }
                 if (shouldFire) {
                     val summary = executeRule(
                         rule = rule,
@@ -190,11 +194,19 @@ class AutomationRuleEngine(
             }
         }
 
+        val deactivatedIds = deactivated.map { it.id }.toSet()
+        val triggeredIds = triggered.map { it.id }.toSet()
+        fun isEffectivelyActive(type: TriggerType): Boolean = rules.any { r ->
+            r.triggerType == type &&
+                r.enabled &&
+                ((r.isActiveNow && r.id !in deactivatedIds) || r.id in triggeredIds)
+        }
+
         val activeProfile = when {
             chargingActive -> "充電放行模式"
-            rules.any { it.triggerType == TriggerType.TENSOR_THERMAL && (it.isActiveNow || triggered.any { t -> t.id == it.id }) } -> "Tensor 溫控降負載"
-            rules.any { it.triggerType == TriggerType.BATTERY_LOW && (it.isActiveNow || triggered.any { t -> t.id == it.id }) } -> "低電量強力省電"
-            rules.any { it.triggerType == TriggerType.NIGHT_SCHEDULE && (it.isActiveNow || triggered.any { t -> t.id == it.id }) } -> "夜間極致待機"
+            isEffectivelyActive(TriggerType.TENSOR_THERMAL) -> "Tensor 溫控降負載"
+            isEffectivelyActive(TriggerType.BATTERY_LOW) -> "低電量強力省電"
+            isEffectivelyActive(TriggerType.NIGHT_SCHEDULE) -> "夜間極致待機"
             else -> "均衡省電"
         }
 

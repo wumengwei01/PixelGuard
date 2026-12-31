@@ -3,8 +3,13 @@ package com.pixelguard
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import com.pixelguard.core.data.DeviceTelemetrySource
 import com.pixelguard.core.data.PixelGuardDatabase
 import com.pixelguard.core.data.PreferencesRepository
@@ -85,6 +90,32 @@ class PixelGuardApp : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * Context-registered receiver required on Android 8.0+ (API 26+) where implicit
+     * ACTION_POWER_CONNECTED / ACTION_POWER_DISCONNECTED broadcasts are no longer delivered
+     * to static manifest receivers.
+     */
+    private val dynamicPowerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            val action = intent?.action ?: return
+            appScope.launch {
+                runCatching {
+                    when (action) {
+                        Intent.ACTION_POWER_CONNECTED ->
+                            container.repository.onPowerConnectionChanged(isCharging = true)
+                        Intent.ACTION_POWER_DISCONNECTED ->
+                            container.repository.onPowerConnectionChanged(isCharging = false)
+                        Intent.ACTION_BATTERY_LOW,
+                        Intent.ACTION_BATTERY_OKAY ->
+                            container.repository.evaluateAutomationRules()
+                        PowerManager.ACTION_POWER_SAVE_MODE_CHANGED ->
+                            container.repository.refreshBatteryOnly()
+                    }
+                }
+            }
+        }
+    }
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -97,12 +128,34 @@ class PixelGuardApp : Application() {
         createNotificationChannels()
         container = AppContainer(this)
         runCatching { container.shizukuBridge.registerLifecycleListeners() }
+        registerDynamicPowerListeners()
 
         appScope.launch {
-            runCatching { container.repository.initializeDefaults() }
+            runCatching {
+                container.repository.initializeDefaults()
+                container.repository.evaluateAutomationRules()
+            }
         }
         runCatching { RuleScheduleWorker.schedulePeriodicCheck(this) }
         runCatching { OtaCheckWorker.schedulePeriodicCheck(this) }
+    }
+
+    private fun registerDynamicPowerListeners() {
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+                addAction(Intent.ACTION_BATTERY_LOW)
+                addAction(Intent.ACTION_BATTERY_OKAY)
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            }
+            ContextCompat.registerReceiver(
+                this,
+                dynamicPowerReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
     }
 
     private fun createNotificationChannels() {

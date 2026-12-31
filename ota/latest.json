@@ -1,11 +1,11 @@
 {
-  "versionCode": 10,
-  "versionName": "1.0.9",
-  "apkFileName": "PixelGuard-v1.0.9.apk",
-  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.0.9.apk",
-  "apkSizeBytes": 1631972,
-  "sha256": "5e8facfb4176f4be8de12b721d12421abe892cbec270e8bc254097af27676b29",
-  "publishedAt": "2026-12-31T15:30:00Z",
-  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.9",
-  "changelog": "PixelGuard v1.0.9（潛在穩定性全面提升）：\n• 儲存層容錯：DataStore 加入自動損壞修復與 IO 異常復原，Room 支援降版容錯並自動修剪審計日誌（保留最新 300 筆），防止長期使用資料庫膨脹\n• 消除 Shizuku FD 洩漏：UID 2000 背景服務立即關閉子行程 stdin 並於 finally 完整回收三條管線與 Watchdog 計時器，避免長時間運行耗盡檔案描述符\n• OTA 下載與安裝加固：新增 APK ZIP 檔頭（PK\\x03\\x04）驗證防堵公共 Wi-Fi 登入頁誤存、HTTP/HTTPS Scheme 檢查、清單 2MB 上限、可寫入目錄多層備援，並將各廠牌系統安裝程式納入 L0 永久白名單\n• 並發互斥與協程防護：加入 actionMutex 序列化特權操作、前景輪詢 skipIfBusy 避免排隊積壓、Shizuku 權限撤銷即時重刷狀態、ViewModel 全動作異常隔離與 Canvas 零寬度防呆"
+  "versionCode": 11,
+  "versionName": "1.0.10",
+  "apkFileName": "PixelGuard-v1.0.10.apk",
+  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.0.10.apk",
+  "apkSizeBytes": 1635703,
+  "sha256": "cc07e83dc2d5cc6c76aaf54ca55dbc7f8d7d1435b358d448a318933c6122cf89",
+  "publishedAt": "2026-12-31T16:04:00Z",
+  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.10",
+  "changelog": "PixelGuard v1.0.10（修復拔除充電線後未跳回原本模式）：\n• 新增動態電源廣播監聽（ContextCompat.registerReceiver）：突破 Android 8+ 靜態清單限制，插拔充電線或切換系統省電模式時即時收到 ACTION_POWER_CONNECTED / ACTION_POWER_DISCONNECTED 並立即重評情境\n• 修正 100% 滿電拔線殘留問題：充放電判定改為結合 EXTRA_PLUGGED 與 EXTRA_STATUS，即使電量 100% 暫留 BATTERY_STATUS_FULL，只要拔線（plugged == 0）即刻判定為未充電\n• 補齊前景即時重評機制：開啟 App、返回前景、點擊重新整理、偵測插拔邊緣或發現非充電卻仍顯示「充電放行模式」時，立即退出充電放行並切回「均衡省電」或對應規則模式（如「夜間極致待機」）\n• 修正規則退出狀態機：排除當輪已停用規則避免狀態標籤滯留一輪，並移除充電放行模式冷卻延遲且在 Shizuku 暫時離線時仍同步清除卡住的充電放行標籤"
 }

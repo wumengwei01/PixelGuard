@@ -139,4 +139,24 @@ class LegacyCompatAndStabilityTest {
             assertFalse(guard.canForceStop(pkg, WhitelistLevel.NONE, topForegroundPackage = null))
         }
     }
+
+    @Test
+    fun resolveIsChargingRejectsStickyFullStatusWhenCableUnplugged() {
+        // Android BatteryManager constants: CHARGING=2, DISCHARGING=3, NOT_CHARGING=4, FULL=5
+        // Unplugged at 100% with sticky BATTERY_STATUS_FULL -> must be false!
+        assertFalse(DeviceTelemetrySource.resolveIsCharging(status = 5, plugged = 0))
+        // Unplugged discharging -> false
+        assertFalse(DeviceTelemetrySource.resolveIsCharging(status = 3, plugged = 0))
+        // Explicitly discharging even if plugged bit lags -> false
+        assertFalse(DeviceTelemetrySource.resolveIsCharging(status = 3, plugged = 1))
+        // Plugged AC + charging -> true
+        assertTrue(DeviceTelemetrySource.resolveIsCharging(status = 2, plugged = 1))
+        // Plugged AC + full 100% -> true
+        assertTrue(DeviceTelemetrySource.resolveIsCharging(status = 5, plugged = 1))
+        // Plugged AC + Pixel 80% charging limit bypass (NOT_CHARGING) -> true
+        assertTrue(DeviceTelemetrySource.resolveIsCharging(status = 4, plugged = 1))
+        // Legacy fallback when EXTRA_PLUGGED is absent (-1)
+        assertTrue(DeviceTelemetrySource.resolveIsCharging(status = 5, plugged = -1))
+        assertFalse(DeviceTelemetrySource.resolveIsCharging(status = 3, plugged = -1))
+    }
 }

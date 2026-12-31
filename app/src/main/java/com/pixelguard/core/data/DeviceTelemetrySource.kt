@@ -55,8 +55,8 @@ class DeviceTelemetrySource(private val context: Context) {
         val pct = if (level >= 0 && scale > 0) (level * 100) / scale else 100
 
         val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == BatteryManager.BATTERY_STATUS_FULL
+        val plugged = batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: -1
+        val isCharging = resolveIsCharging(status, plugged)
 
         val voltageMv = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 3900)
             ?.takeIf { it > 0 } ?: 3900
@@ -199,6 +199,23 @@ class DeviceTelemetrySource(private val context: Context) {
         private const val CAT_VIDEO = 2
         private const val CAT_SOCIAL = 4
         private const val CAT_MAPS = 6
+
+        /**
+         * Determines whether the device is actively on external power.
+         * Checking [plugged] prevents a classic Pixel/AOSP bug where [BatteryManager.BATTERY_STATUS_FULL]
+         * remains sticky for seconds after unplugging at 100% even though [plugged] is already 0.
+         */
+        fun resolveIsCharging(status: Int, plugged: Int): Boolean {
+            if (plugged == 0) return false
+            if (status == BatteryManager.BATTERY_STATUS_DISCHARGING) return false
+            if (plugged > 0) {
+                return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL ||
+                    status == BatteryManager.BATTERY_STATUS_NOT_CHARGING
+            }
+            return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+        }
 
         fun normalizeBatteryCurrentMa(rawValue: Int): Int {
             if (rawValue == Int.MIN_VALUE || rawValue == Int.MAX_VALUE) return 0

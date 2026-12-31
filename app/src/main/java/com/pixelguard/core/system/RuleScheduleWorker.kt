@@ -52,7 +52,12 @@ class RuleScheduleWorker(
                 return Result.success()
             }
 
-            val summaries = repo.evaluateAutomationRules()
+            val chargingOverride = when (triggerReason) {
+                Intent.ACTION_POWER_CONNECTED -> true
+                Intent.ACTION_POWER_DISCONNECTED -> false
+                else -> null
+            }
+            val summaries = repo.evaluateAutomationRules(chargingOverride = chargingOverride)
             if (summaries.isNotEmpty()) {
                 postNotification(
                     channelId = PixelGuardApp.CHANNEL_AUTOMATION,

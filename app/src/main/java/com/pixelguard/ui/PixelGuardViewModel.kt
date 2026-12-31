@@ -151,6 +151,7 @@ class PixelGuardViewModel(
                 repository.initializeDefaults()
                 repository.refreshShizuku()
                 repository.refreshFullScan(recordSnapshot = true)
+                repository.evaluateAutomationRules()
                 repository.checkForOtaUpdateIfAutoEnabled()
             }
         }
@@ -159,7 +160,10 @@ class PixelGuardViewModel(
             repository.shizukuState.collect { st ->
                 if (st.isReady && !wasReady) {
                     wasReady = true
-                    runSafe { repository.refreshFullScan(recordSnapshot = true) }
+                    runSafe {
+                        repository.refreshFullScan(recordSnapshot = true)
+                        repository.evaluateAutomationRules()
+                    }
                 } else if (!st.isReady) {
                     wasReady = false
                 }
@@ -171,16 +175,26 @@ class PixelGuardViewModel(
         if (foregroundPollingJob?.isActive == true) return
         foregroundPollingJob = viewModelScope.launch {
             var tick = 0
+            var lastIsCharging: Boolean? = null
             while (isActive) {
                 runSafe {
                     repository.refreshShizuku()
-                    repository.refreshBatteryOnly()
+                    val bat = repository.refreshBatteryOnly()
                     repository.refreshMemoryOnly()
+
+                    val chargingFlipped = lastIsCharging != null && bat.isCharging != lastIsCharging
+                    lastIsCharging = bat.isCharging
+                    val staleChargingProfile =
+                        !bat.isCharging && uiState.value.preferences.activeProfileName == "充電放行模式"
+
                     if (tick % 5 == 0) {
                         repository.refreshFullScan(
                             recordSnapshot = tick % 10 == 0,
                             skipIfBusy = true
                         )
+                    }
+                    if (chargingFlipped || staleChargingProfile || tick == 0 || tick % 20 == 0) {
+                        repository.evaluateAutomationRules()
                     }
                 }
                 tick++
@@ -199,6 +213,7 @@ class PixelGuardViewModel(
             runSafe {
                 repository.refreshShizuku()
                 repository.refreshFullScan(recordSnapshot = true)
+                repository.evaluateAutomationRules()
             }
         }
     }

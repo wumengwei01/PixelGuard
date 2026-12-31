@@ -23,6 +23,7 @@ import com.pixelguard.core.model.PowerSamplePoint
 import com.pixelguard.core.model.ProcessState
 import com.pixelguard.core.model.ShizukuConnectionState
 import com.pixelguard.core.model.StandbyBucket
+import com.pixelguard.core.model.TriggerType
 import com.pixelguard.core.ota.OtaCheckStatus
 import com.pixelguard.core.ota.OtaDownloadState
 import com.pixelguard.core.ota.OtaReleaseInfo
@@ -30,6 +31,7 @@ import com.pixelguard.core.ota.OtaUpdateManager
 import com.pixelguard.core.shizuku.PrivilegedExecutor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -430,16 +432,19 @@ class PixelGuardRepository(
             rule.id,
             true
         )
+        evaluateAutomationRules()
     }
 
     suspend fun upsertRule(rule: AutomationRule) = withContext(Dispatchers.IO) {
         db.automationRuleDao().upsert(AutomationRuleEntity.fromDomain(rule))
         recordAudit(AuditSource.RULE, "儲存規則：${rule.name}", rule.describeTrigger(), true)
+        evaluateAutomationRules()
     }
 
     suspend fun deleteRule(ruleId: String) = withContext(Dispatchers.IO) {
         db.automationRuleDao().deleteById(ruleId)
         recordAudit(AuditSource.RULE, "刪除自訂規則", ruleId, true)
+        evaluateAutomationRules()
     }
 
     suspend fun testRunRule(rule: AutomationRule): String = withContext(Dispatchers.IO) {
@@ -462,13 +467,60 @@ class PixelGuardRepository(
         }
     }
 
-    suspend fun evaluateAutomationRules(): List<String> = withContext(Dispatchers.IO) {
+    /**
+     * Fast path invoked when dynamic ACTION_POWER_CONNECTED / ACTION_POWER_DISCONNECTED arrives.
+     * Immediately applies the plug/unplug edge (ahead of sticky ACTION_BATTERY_CHANGED lag),
+     * re-evaluates automation rules so "充電放行模式" transitions back instantaneously, then
+     * refreshes live current/voltage once the fuel gauge settles.
+     */
+    suspend fun onPowerConnectionChanged(isCharging: Boolean) = withContext(Dispatchers.IO) {
+        val immediate = telemetrySource.readBatteryTelemetry().copy(isCharging = isCharging)
+        _batteryTelemetry.value = immediate
+        evaluateAutomationRules(chargingOverride = isCharging)
+        delay(500L)
+        refreshBatteryOnly()
+    }
+
+    suspend fun evaluateAutomationRules(
+        chargingOverride: Boolean? = null
+    ): List<String> = withContext(Dispatchers.IO) {
         actionMutex.withLock {
-            if (!executor.connectionState.value.isReady) return@withLock emptyList()
             val prefs = prefsRepo.current()
-            val battery = refreshBatteryOnly()
+            val rawBattery = refreshBatteryOnly()
+            val battery = if (chargingOverride != null) {
+                rawBattery.copy(isCharging = chargingOverride).also { _batteryTelemetry.value = it }
+            } else {
+                rawBattery
+            }
             val rules = db.automationRuleDao().getAll().map { it.toDomain() }
-            if (rules.none { it.enabled }) return@withLock emptyList()
+
+            if (!executor.connectionState.value.isReady) {
+                // Even if Shizuku is offline, keep charging-bypass profile state accurate so UI never stays stuck
+                val chargingRuleEnabled = rules.any { it.triggerType == TriggerType.CHARGING_STATE && it.enabled }
+                if (!battery.isCharging) {
+                    val activeChargingRules = rules.filter { it.triggerType == TriggerType.CHARGING_STATE && it.isActiveNow }
+                    activeChargingRules.forEach {
+                        db.automationRuleDao().upsert(AutomationRuleEntity.fromDomain(it.copy(isActiveNow = false)))
+                    }
+                    if (prefs.activeProfileName == "充電放行模式") {
+                        prefsRepo.setActiveProfileName("均衡省電")
+                    }
+                } else if (chargingRuleEnabled && prefs.activeProfileName != "充電放行模式") {
+                    prefsRepo.setActiveProfileName("充電放行模式")
+                }
+                return@withLock emptyList()
+            }
+
+            if (rules.none { it.enabled }) {
+                val activeRules = rules.filter { it.isActiveNow }
+                activeRules.forEach {
+                    db.automationRuleDao().upsert(AutomationRuleEntity.fromDomain(it.copy(isActiveNow = false)))
+                }
+                if (prefs.activeProfileName != "均衡省電") {
+                    prefsRepo.setActiveProfileName("均衡省電")
+                }
+                return@withLock emptyList()
+            }
 
             val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
             val cal = Calendar.getInstance()
@@ -488,7 +540,9 @@ class PixelGuardRepository(
 
             outcome.triggeredRules.forEach { db.automationRuleDao().upsert(AutomationRuleEntity.fromDomain(it)) }
             outcome.deactivatedRules.forEach { db.automationRuleDao().upsert(AutomationRuleEntity.fromDomain(it)) }
-            prefsRepo.setActiveProfileName(outcome.activeProfileName)
+            if (prefs.activeProfileName != outcome.activeProfileName) {
+                prefsRepo.setActiveProfileName(outcome.activeProfileName)
+            }
 
             outcome.summaryMessages.forEach { msg ->
                 recordAudit(AuditSource.RULE, msg, outcome.activeProfileName, true)
