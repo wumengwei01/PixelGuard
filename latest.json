@@ -1,11 +1,11 @@
 {
-  "versionCode": 12,
-  "versionName": "1.1.0",
-  "apkFileName": "PixelGuard-v1.1.0.apk",
-  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.1.0.apk",
-  "apkSizeBytes": 1667562,
-  "sha256": "d0d8d46a435ca2f37c8c4538995a96497a4ce4a02aaff2603684c294ec35fda9",
-  "publishedAt": "2027-01-02T17:00:00Z",
-  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.1.0",
-  "changelog": "PixelGuard v1.1.0（新增小米 HyperOS 3–4 免 Root 電壓監控與充電保護聯動）：\n• 支援 HyperOS 3（Android 16）與 HyperOS 4（Android 17）版本自動辨識（讀取 ro.mi.os.version.*），並於總覽卡片即時顯示電芯電壓、安全區間（低壓／最佳壽命／中高壓充電／高壓老化警戒）與 120W 雙電芯等效換算\n• 新增 Shizuku 免 Root 讀取 dumpsys battery 充電器協商輸入電壓與電流（如 11.0V · 6.0A）、循環次數（Android 14+）、預估充滿時間，以及 HyperOS 原生 80% 保護／智慧充電狀態\n• 新增 HyperOS 3–4 免 Root 三段電源檔位速切（省電／均衡／效能）並附帶寫入回讀驗證，若未開啟「USB 偵錯（安全設定）」會即時提示並提供直達開關入口\n• 新增主動充電電壓與溫控守護引擎：可自訂高壓拔線警戒（4.15V–4.35V）與充電溫控門檻（37°C–41°C），達標推送拔線提醒（拔線自動清除通知）並自動強停高耗電背景 App 減載降溫\n• 新增一鍵直達 HyperOS 3–4 原生「80% 電池保護」設定頁（多層相容備援），並完成四國語言在地化"
+  "versionCode": 13,
+  "versionName": "1.2.0",
+  "apkFileName": "PixelGuard-v1.2.0.apk",
+  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.2.0.apk",
+  "apkSizeBytes": 1711277,
+  "sha256": "c4db961e4b6c1fdcde3ee677e9046b0b9099a34c41a91a71225157ec46f76de5",
+  "publishedAt": "2027-01-02T17:38:00Z",
+  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.2.0",
+  "changelog": "PixelGuard v1.2.0（新增「耗電分析」分頁、即時穩定性追蹤面板、全站高對比選項方框）：\n• 新增底部第 5 個「耗電」專屬分頁：即時顯示本次拔線已運行時數與分鐘、已耗電量、每小時耗電速率與預估剩餘續航（充電時自動保留上次放電續航時長）\n• 新增 48 小時「歷史最高／最低」統整卡片：一覽放電電流（最高／最低／平均 mA）、電池溫度（°C）、單電芯等效電壓（V，支援 2S 雙電芯換算）、電量區間與峰值背景活躍程式數\n• 新增「互動滑動時間軸圖表」與「橫向滑動高耗電程式卡片」：用手指在電流／溫度／電量曲線上左右滑動即可檢視該時間點的精確數值與當時最高耗電背景程式，並可直接一鍵「強停並鎖定」、「禁止背景喚醒」或「一鍵鎖定高耗電」批次優化\n• 全面升級全站選項方框（PixelOptionChip）：以高對比 1.5–2dp 外框、鮮明選中填色與勾選圖示全面取代原本偏淡的選項框，涵蓋「智慧／深度並鎖定」、「標準／深度清理」、HyperOS 電源檔位、電壓／溫控門檻、篩選器、規則與外觀語言，並修正窄螢幕「全部解鎖」按鈕裁切問題\n• 新增即時穩定性追蹤引擎（StabilityTracker）與設定頁診斷面板：即時統計 Shizuku IPC 成功率、平均／峰值延遲、斷線重連次數、掃描健康度與持久化崩潰捕獲（UncaughtException 同步寫入），支援一鍵複製完整診斷報告；資料庫升級採無損遷移（MIGRATION_2_3），既有設定與鎖定名單完整保留"
 }
