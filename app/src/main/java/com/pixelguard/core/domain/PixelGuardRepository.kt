@@ -54,13 +54,17 @@ class PixelGuardRepository(
     private val policyEngine: BackgroundPolicyEngine,
     private val automationEngine: AutomationRuleEngine,
     private val voltageGuardEngine: VoltageGuardEngine,
+    private val autoDrainGuardEngine: AutoDrainGuardEngine = AutoDrainGuardEngine(smartKillEngine),
     private val stabilityTracker: com.pixelguard.core.system.StabilityTracker = com.pixelguard.core.system.StabilityTracker(),
-    private val onVoltageAlertNotification: (title: String?, body: String?, dismiss: Boolean) -> Unit = { _, _, _ -> }
+    private val onVoltageAlertNotification: (title: String?, body: String?, dismiss: Boolean) -> Unit = { _, _, _ -> },
+    private val onAutoDrainNotification: (title: String, body: String) -> Unit = { _, _ -> },
+    private val onScheduleAutoDrainConfirmProbe: () -> Unit = {}
 ) {
     val deviceProfile: DeviceProfile = telemetrySource.readDeviceProfile()
     val shizukuState: StateFlow<ShizukuConnectionState> = executor.connectionState
     val preferences: Flow<PixelGuardPreferences> = prefsRepo.preferences
     val stabilitySnapshot: StateFlow<com.pixelguard.core.system.StabilitySnapshot> = stabilityTracker.snapshot
+    val autoDrainGuardState: StateFlow<AutoDrainGuardState> = autoDrainGuardEngine.state
 
     private val scanMutex = Mutex()
     private val actionMutex = Mutex()
@@ -370,9 +374,50 @@ class PixelGuardRepository(
                 return@withLock "Shizuku 尚未連線，無法解除鎖定"
             }
             val (ok, detail) = policyEngine.unlockPackage(app.packageName)
-            val msg = if (ok) "已解除 ${app.appName} 鎖定並還原原始權限" else detail
+            if (ok) {
+                autoDrainGuardEngine.markUserUnlocked(app.packageName)
+            }
+            val msg = if (ok) "已解除 ${app.appName} 鎖定並還原原始權限（60 分鐘內不會自動重鎖）" else detail
             recordAudit(AuditSource.RESTORE, msg, detail, ok)
             if (ok) refreshFullScan(recordSnapshot = false)
+            msg
+        }
+    }
+
+    suspend fun unlockPackageByName(packageName: String, appName: String): String = withContext(Dispatchers.IO) {
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock "Shizuku 尚未連線，無法解除鎖定"
+            }
+            val (ok, detail) = policyEngine.unlockPackage(packageName)
+            if (ok) {
+                autoDrainGuardEngine.markUserUnlocked(packageName)
+            }
+            val msg = if (ok) "已解除 $appName 鎖定（60 分鐘內暫停自動重鎖）" else detail
+            recordAudit(AuditSource.RESTORE, msg, detail, ok)
+            if (ok) refreshFullScan(recordSnapshot = false)
+            msg
+        }
+    }
+
+    suspend fun unlockAndWhitelistPackage(packageName: String, appName: String): String = withContext(Dispatchers.IO) {
+        actionMutex.withLock {
+            if (executor.connectionState.value.isReady) {
+                runCatching { policyEngine.unlockPackage(packageName) }
+            }
+            autoDrainGuardEngine.markUserUnlocked(packageName)
+            val existing = _managedApps.value.firstOrNull { it.packageName == packageName }
+            val currentLevel = existing?.whitelistLevel ?: com.pixelguard.core.model.WhitelistLevel.NONE
+            val (ok, wlMsg) = if (currentLevel == com.pixelguard.core.model.WhitelistLevel.L2_USER ||
+                currentLevel == com.pixelguard.core.model.WhitelistLevel.L0_SYSTEM_LOCKED
+            ) {
+                true to "已在白名單保護中"
+            } else {
+                policyEngine.toggleUserWhitelist(packageName, com.pixelguard.core.model.WhitelistLevel.NONE)
+            }
+            val msg = if (ok) "已解除 $appName 鎖定並加入白名單（永久免自動鎖定）" else wlMsg
+            recordAudit(AuditSource.WHITELIST, msg, packageName, ok)
+            refreshFullScan(recordSnapshot = false)
             msg
         }
     }
@@ -382,7 +427,11 @@ class PixelGuardRepository(
             if (!executor.connectionState.value.isReady) {
                 return@withLock "Shizuku 尚未連線，無法解除鎖定"
             }
+            val lockedPkgs = _managedApps.value.filter { it.isDeepLocked }.map { it.packageName }
             val count = policyEngine.unlockAllLocked()
+            if (lockedPkgs.isNotEmpty()) {
+                autoDrainGuardEngine.markUserUnlockedAll(lockedPkgs)
+            }
             val msg = if (count > 0) {
                 "已解除 $count 個鎖定 App 並還原其原始背景權限"
             } else {
@@ -471,7 +520,11 @@ class PixelGuardRepository(
             if (!executor.connectionState.value.isReady) {
                 return@withLock "Shizuku 尚未連線，無法執行還原"
             }
+            val lockedPkgs = _managedApps.value.filter { it.isDeepLocked }.map { it.packageName }
             val restored = policyEngine.restoreAllDefaults()
+            if (lockedPkgs.isNotEmpty()) {
+                autoDrainGuardEngine.markUserUnlockedAll(lockedPkgs)
+            }
             val msg = if (restored > 0) {
                 "已從原始快照完整還原 $restored 個 App 的系統預設權限"
             } else {
@@ -669,6 +722,93 @@ class PixelGuardRepository(
         return outcome
     }
 
+    suspend fun evaluateAutoDrainGuard(
+        bypassDebounce: Boolean = false
+    ): AutoDrainGuardOutcome = withContext(Dispatchers.IO) {
+        actionMutex.withLock {
+            val prefs = prefsRepo.current()
+            val battery = refreshBatteryOnly()
+            val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
+            evaluateAutoDrainGuardLocked(
+                battery = battery,
+                prefs = prefs,
+                apps = apps,
+                bypassDebounce = bypassDebounce
+            )
+        }
+    }
+
+    suspend fun runAutoDrainScanNow(): String = withContext(Dispatchers.IO) {
+        if (!executor.connectionState.value.isReady) {
+            return@withContext "Shizuku 尚未連線，無法掃描並自動鎖定"
+        }
+        val apps = refreshFullScan(recordSnapshot = true)
+        actionMutex.withLock {
+            val prefs = prefsRepo.current()
+            if (!prefs.autoDrainGuardEnabled) {
+                return@withLock "請先開啟「自動追蹤並鎖定高耗電」開關"
+            }
+            val battery = _batteryTelemetry.value
+            val outcome = evaluateAutoDrainGuardLocked(
+                battery = battery,
+                prefs = prefs,
+                apps = apps,
+                bypassDebounce = true
+            )
+            when {
+                outcome.isPausedByCharging -> "目前充電中已暫停自動鎖定（可關閉「充電時暫停」立即生效）"
+                outcome.newlyLocked.isNotEmpty() -> {
+                    val names = outcome.newlyLocked.take(3).joinToString("、") { it.appName }
+                    "已完成追蹤判定：自動強停並鎖定 $names（共 ${outcome.newlyLocked.size} 個高耗電 App）"
+                }
+                outcome.watchingApps.isNotEmpty() -> {
+                    val top = outcome.watchingApps.first()
+                    "追蹤到 ${outcome.watchingApps.size} 個高耗電背景（${top.appName} ${top.consecutiveStrikes}/${top.requiredStrikes} 次），將於下次確認達標後自動鎖定"
+                }
+                else -> "掃描完成：目前沒有超過門檻（${prefs.autoDrainScoreThreshold}+ 分）的高耗電背景程式"
+            }
+        }
+    }
+
+    private suspend fun evaluateAutoDrainGuardLocked(
+        battery: BatteryTelemetry,
+        prefs: PixelGuardPreferences,
+        apps: List<ManagedAppInfo>,
+        bypassDebounce: Boolean = false
+    ): AutoDrainGuardOutcome {
+        val outcome = autoDrainGuardEngine.evaluate(
+            apps = apps,
+            battery = battery,
+            config = AutoDrainGuardConfig(
+                enabled = prefs.autoDrainGuardEnabled,
+                drainScoreThreshold = prefs.autoDrainScoreThreshold,
+                requiredStrikes = prefs.autoDrainRequiredStrikes,
+                pauseWhileCharging = prefs.autoDrainPauseWhileCharging,
+                notifyOnAutoLock = prefs.autoDrainNotifyOnLock
+            ),
+            shizukuReady = executor.connectionState.value.isReady,
+            bypassDebounce = bypassDebounce
+        )
+        if (outcome.shouldNotify && !outcome.notificationTitle.isNullOrBlank() && !outcome.notificationBody.isNullOrBlank()) {
+            onAutoDrainNotification(outcome.notificationTitle, outcome.notificationBody)
+        }
+        if (outcome.shouldScheduleConfirmProbe) {
+            onScheduleAutoDrainConfirmProbe()
+        }
+        outcome.summaryMessage?.let { msg ->
+            recordAudit(
+                source = AuditSource.RULE,
+                summary = msg,
+                commandPreview = "autoDrainLock(${outcome.newlyLocked.take(3).joinToString { it.packageName }})",
+                success = true
+            )
+        }
+        if (outcome.newlyLocked.isNotEmpty()) {
+            refreshFullScan(recordSnapshot = true)
+        }
+        return outcome
+    }
+
     suspend fun evaluateAutomationRules(
         chargingOverride: Boolean? = null
     ): List<String> = withContext(Dispatchers.IO) {
@@ -697,6 +837,7 @@ class PixelGuardRepository(
                     prefsRepo.setActiveProfileName("充電放行模式")
                 }
                 evaluateVoltageGuardLocked(battery, prefs, _managedApps.value)
+                evaluateAutoDrainGuardLocked(battery, prefs, _managedApps.value)
                 return@withLock emptyList()
             }
 
@@ -708,7 +849,9 @@ class PixelGuardRepository(
                 if (prefs.activeProfileName != "均衡省電") {
                     prefsRepo.setActiveProfileName("均衡省電")
                 }
-                evaluateVoltageGuardLocked(battery, prefs, _managedApps.value)
+                val currentApps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
+                evaluateVoltageGuardLocked(battery, prefs, currentApps)
+                evaluateAutoDrainGuardLocked(battery, prefs, currentApps)
                 return@withLock emptyList()
             }
 
@@ -738,9 +881,12 @@ class PixelGuardRepository(
                 recordAudit(AuditSource.RULE, msg, outcome.activeProfileName, true)
             }
             val voltageOutcome = evaluateVoltageGuardLocked(battery, prefs, apps)
-            if (outcome.triggeredRules.isNotEmpty() || outcome.deactivatedRules.isNotEmpty()) {
+            val refreshedApps = if (outcome.triggeredRules.isNotEmpty() || outcome.deactivatedRules.isNotEmpty() || voltageOutcome.mitigatedCount > 0) {
                 refreshFullScan(recordSnapshot = true)
+            } else {
+                apps
             }
+            evaluateAutoDrainGuardLocked(battery, prefs, refreshedApps)
             val allMessages = buildList {
                 addAll(outcome.summaryMessages)
                 voltageOutcome.summaryMessage?.let { add(it) }
@@ -885,6 +1031,30 @@ class PixelGuardRepository(
     }
     suspend fun setVoltageNotifyUnplug(enabled: Boolean) = prefsRepo.setVoltageNotifyUnplug(enabled)
     suspend fun setVoltageAutoMitigateLoad(enabled: Boolean) = prefsRepo.setVoltageAutoMitigateLoad(enabled)
+
+    suspend fun setAutoDrainGuardEnabled(enabled: Boolean) {
+        prefsRepo.setAutoDrainGuardEnabled(enabled)
+        evaluateAutoDrainGuard(bypassDebounce = false)
+    }
+
+    suspend fun setAutoDrainScoreThreshold(threshold: Int) {
+        prefsRepo.setAutoDrainScoreThreshold(threshold)
+        evaluateAutoDrainGuard(bypassDebounce = false)
+    }
+
+    suspend fun setAutoDrainRequiredStrikes(strikes: Int) {
+        prefsRepo.setAutoDrainRequiredStrikes(strikes)
+        evaluateAutoDrainGuard(bypassDebounce = false)
+    }
+
+    suspend fun setAutoDrainPauseWhileCharging(pause: Boolean) {
+        prefsRepo.setAutoDrainPauseWhileCharging(pause)
+        evaluateAutoDrainGuard(bypassDebounce = false)
+    }
+
+    suspend fun setAutoDrainNotifyOnLock(notify: Boolean) = prefsRepo.setAutoDrainNotifyOnLock(notify)
+
+    fun clearAutoDrainHistory() = autoDrainGuardEngine.clearHistory()
 
     suspend fun clearAuditLogs() = withContext(Dispatchers.IO) {
         runCatching { db.actionAuditDao().clearAll() }

@@ -46,7 +46,12 @@ data class PixelGuardPreferences(
     val voltageAutoMitigateLoad: Boolean = true,
     val batterySessionStartMs: Long = 0L,
     val batterySessionStartLevel: Int = -1,
-    val lastDischargeDurationMs: Long = 0L
+    val lastDischargeDurationMs: Long = 0L,
+    val autoDrainGuardEnabled: Boolean = true,
+    val autoDrainScoreThreshold: Int = 55,
+    val autoDrainRequiredStrikes: Int = 2,
+    val autoDrainPauseWhileCharging: Boolean = true,
+    val autoDrainNotifyOnLock: Boolean = true
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -71,6 +76,11 @@ class PreferencesRepository(private val context: Context) {
         val BATTERY_SESSION_START_MS = longPreferencesKey("battery_session_start_ms")
         val BATTERY_SESSION_START_LEVEL = intPreferencesKey("battery_session_start_level")
         val LAST_DISCHARGE_DURATION_MS = longPreferencesKey("last_discharge_duration_ms")
+        val AUTO_DRAIN_ENABLED = booleanPreferencesKey("auto_drain_guard_enabled")
+        val AUTO_DRAIN_THRESHOLD = intPreferencesKey("auto_drain_score_threshold")
+        val AUTO_DRAIN_STRIKES = intPreferencesKey("auto_drain_required_strikes")
+        val AUTO_DRAIN_PAUSE_CHARGING = booleanPreferencesKey("auto_drain_pause_while_charging")
+        val AUTO_DRAIN_NOTIFY = booleanPreferencesKey("auto_drain_notify_on_lock")
     }
 
     val preferences: Flow<PixelGuardPreferences> = context.pixelGuardDataStore.data
@@ -111,7 +121,12 @@ class PreferencesRepository(private val context: Context) {
             voltageAutoMitigateLoad = prefs[Keys.VOLTAGE_AUTO_MITIGATE] ?: true,
             batterySessionStartMs = prefs[Keys.BATTERY_SESSION_START_MS] ?: 0L,
             batterySessionStartLevel = prefs[Keys.BATTERY_SESSION_START_LEVEL] ?: -1,
-            lastDischargeDurationMs = prefs[Keys.LAST_DISCHARGE_DURATION_MS] ?: 0L
+            lastDischargeDurationMs = prefs[Keys.LAST_DISCHARGE_DURATION_MS] ?: 0L,
+            autoDrainGuardEnabled = prefs[Keys.AUTO_DRAIN_ENABLED] ?: true,
+            autoDrainScoreThreshold = (prefs[Keys.AUTO_DRAIN_THRESHOLD] ?: 55).coerceIn(35, 90),
+            autoDrainRequiredStrikes = (prefs[Keys.AUTO_DRAIN_STRIKES] ?: 2).coerceIn(1, 5),
+            autoDrainPauseWhileCharging = prefs[Keys.AUTO_DRAIN_PAUSE_CHARGING] ?: true,
+            autoDrainNotifyOnLock = prefs[Keys.AUTO_DRAIN_NOTIFY] ?: true
         )
     }
 
@@ -199,5 +214,25 @@ class PreferencesRepository(private val context: Context) {
                 it[Keys.LAST_DISCHARGE_DURATION_MS] = lastDischargeDurationMs
             }
         }
+    }
+
+    suspend fun setAutoDrainGuardEnabled(enabled: Boolean) {
+        context.pixelGuardDataStore.edit { it[Keys.AUTO_DRAIN_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoDrainScoreThreshold(threshold: Int) {
+        context.pixelGuardDataStore.edit { it[Keys.AUTO_DRAIN_THRESHOLD] = threshold.coerceIn(35, 90) }
+    }
+
+    suspend fun setAutoDrainRequiredStrikes(strikes: Int) {
+        context.pixelGuardDataStore.edit { it[Keys.AUTO_DRAIN_STRIKES] = strikes.coerceIn(1, 5) }
+    }
+
+    suspend fun setAutoDrainPauseWhileCharging(pause: Boolean) {
+        context.pixelGuardDataStore.edit { it[Keys.AUTO_DRAIN_PAUSE_CHARGING] = pause }
+    }
+
+    suspend fun setAutoDrainNotifyOnLock(notify: Boolean) {
+        context.pixelGuardDataStore.edit { it[Keys.AUTO_DRAIN_NOTIFY] = notify }
     }
 }

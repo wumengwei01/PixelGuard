@@ -268,7 +268,16 @@ fun PixelGuardRootScreen(
                     onForceStopAndLockSingle = viewModel::forceStopAndLockSingle,
                     onUnlockSingle = viewModel::unlockSingleApp,
                     onToggleBgRestrict = viewModel::setAppBackgroundRestricted,
-                    onLockAllTopDrainers = viewModel::lockTopBackgroundDrainers
+                    onLockAllTopDrainers = viewModel::lockTopBackgroundDrainers,
+                    onToggleAutoDrainEnabled = viewModel::setAutoDrainGuardEnabled,
+                    onSetAutoDrainThreshold = viewModel::setAutoDrainScoreThreshold,
+                    onSetAutoDrainStrikes = viewModel::setAutoDrainRequiredStrikes,
+                    onToggleAutoDrainPauseCharging = viewModel::setAutoDrainPauseWhileCharging,
+                    onToggleAutoDrainNotify = viewModel::setAutoDrainNotifyOnLock,
+                    onRunAutoDrainScanNow = viewModel::runAutoDrainScanNow,
+                    onUnlockPackageByName = viewModel::unlockPackageByName,
+                    onUnlockAndWhitelistPackage = viewModel::unlockAndWhitelistPackage,
+                    onClearAutoDrainHistory = viewModel::clearAutoDrainHistory
                 )
                 TAB_APPS -> AppsControlScreen(
                     state = state,

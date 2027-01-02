@@ -22,12 +22,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.SwipeRight
-import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -308,13 +308,25 @@ fun PowerAnalyticsScreen(
     onForceStopAndLockSingle: (ManagedAppInfo) -> Unit,
     onUnlockSingle: (ManagedAppInfo) -> Unit,
     onToggleBgRestrict: (ManagedAppInfo, Boolean) -> Unit,
-    onLockAllTopDrainers: () -> Unit
+    onLockAllTopDrainers: () -> Unit,
+    onToggleAutoDrainEnabled: (Boolean) -> Unit,
+    onSetAutoDrainThreshold: (Int) -> Unit,
+    onSetAutoDrainStrikes: (Int) -> Unit,
+    onToggleAutoDrainPauseCharging: (Boolean) -> Unit,
+    onToggleAutoDrainNotify: (Boolean) -> Unit,
+    onRunAutoDrainScanNow: () -> Unit,
+    onUnlockPackageByName: (packageName: String, appName: String) -> Unit,
+    onUnlockAndWhitelistPackage: (packageName: String, appName: String) -> Unit,
+    onClearAutoDrainHistory: () -> Unit
 ) {
     val s = LocalAppStrings.current
     val ps = analyticsStringsFor(s.language)
     val analytics = state.powerAnalytics
     val history = state.powerHistory
     val appByPkg = remember(state.apps) { state.apps.associateBy { it.packageName } }
+    val watchingByPkg = remember(state.autoDrainGuard.watchingApps) {
+        state.autoDrainGuard.watchingApps.associateBy { it.packageName }
+    }
 
     // Combine current top drainers and historical spike offenders
     val drainerCards = remember(state.apps, analytics.historicalDrainerCounts) {
@@ -350,7 +362,26 @@ fun PowerAnalyticsScreen(
             HistoricalMinMaxCard(analytics = analytics, ps = ps)
         }
 
-        // 3. Interactive Scrubbable Timeline (slide to see which app drained power & lock it)
+        // 3. Autonomous High-Drain Background Tracker & Auto-Locker Card
+        item {
+            AutoDrainGuardCard(
+                guardState = state.autoDrainGuard,
+                prefs = state.preferences,
+                shizukuReady = state.shizuku.isReady,
+                isBusy = state.isBusyAction,
+                onToggleEnabled = onToggleAutoDrainEnabled,
+                onSetThreshold = onSetAutoDrainThreshold,
+                onSetStrikes = onSetAutoDrainStrikes,
+                onTogglePauseCharging = onToggleAutoDrainPauseCharging,
+                onToggleNotify = onToggleAutoDrainNotify,
+                onScanNow = onRunAutoDrainScanNow,
+                onUnlockPackage = onUnlockPackageByName,
+                onUnlockAndWhitelist = onUnlockAndWhitelistPackage,
+                onClearHistory = onClearAutoDrainHistory
+            )
+        }
+
+        // 4. Interactive Scrubbable Timeline (slide to see which app drained power & lock it)
         item {
             ScrubbablePowerHistoryCard(
                 history = history,
@@ -363,7 +394,7 @@ fun PowerAnalyticsScreen(
             )
         }
 
-        // 4. Swipeable Power Drainers Header + One-Tap Lock All Button
+        // 5. Swipeable Power Drainers Header + One-Tap Lock All Button
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -411,7 +442,7 @@ fun PowerAnalyticsScreen(
             }
         }
 
-        // 5. Horizontal Swipeable Drainer Cards with Direct Background Lock Controls
+        // 6. Horizontal Swipeable Drainer Cards with Direct Background Lock Controls
         item {
             if (drainerCards.isEmpty()) {
                 Card(
@@ -447,6 +478,7 @@ fun PowerAnalyticsScreen(
                             rank = idx + 1,
                             app = app,
                             historySpikes = analytics.historicalDrainerCounts[app.packageName] ?: 0,
+                            watchingState = watchingByPkg[app.packageName],
                             shizukuReady = state.shizuku.isReady,
                             isBusy = state.isBusyAction,
                             ps = ps,
@@ -594,7 +626,7 @@ private fun HistoricalMinMaxCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.TrendingUp,
+                    imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
@@ -990,6 +1022,7 @@ private fun SwipeableDrainerCard(
     rank: Int,
     app: ManagedAppInfo,
     historySpikes: Int,
+    watchingState: com.pixelguard.core.domain.TrackedDrainerState?,
     shizukuReady: Boolean,
     isBusy: Boolean,
     ps: PowerAnalyticsStrings,
@@ -1004,7 +1037,11 @@ private fun SwipeableDrainerCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         border = BorderStroke(
             width = 1.2.dp,
-            color = if (isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+            color = when {
+                isLocked -> MaterialTheme.colorScheme.primary
+                watchingState != null -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
         )
     ) {
         Column(
@@ -1041,6 +1078,19 @@ private fun SwipeableDrainerCard(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                } else if (watchingState != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.error
+                    ) {
+                        Text(
+                            text = "${watchingState.consecutiveStrikes}/${watchingState.requiredStrikes}",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onError
                         )
                     }
                 }

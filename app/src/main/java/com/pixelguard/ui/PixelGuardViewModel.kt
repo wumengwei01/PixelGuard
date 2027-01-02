@@ -52,6 +52,7 @@ data class PixelGuardUiState(
     val hyperOsPower: com.pixelguard.core.model.HyperOsPowerState = com.pixelguard.core.model.HyperOsPowerState(),
     val voltageGuard: com.pixelguard.core.domain.VoltageGuardOutcome = com.pixelguard.core.domain.VoltageGuardOutcome(),
     val stability: com.pixelguard.core.system.StabilitySnapshot = com.pixelguard.core.system.StabilitySnapshot(),
+    val autoDrainGuard: com.pixelguard.core.domain.AutoDrainGuardState = com.pixelguard.core.domain.AutoDrainGuardState(),
     val powerAnalytics: com.pixelguard.core.model.PowerAnalyticsSummary = com.pixelguard.core.model.PowerAnalyticsSummary(),
     val memory: MemoryTelemetry = MemoryTelemetry(),
     val memoryCleanMode: MemoryCleanMode = MemoryCleanMode.STANDARD,
@@ -118,9 +119,10 @@ class PixelGuardViewModel(
         repository.hyperOsPowerState,
         repository.voltageGuardOutcome,
         repository.stabilitySnapshot,
+        repository.autoDrainGuardState,
         _isBusyAction
-    ) { hyperOs, vGuard, stability, busy ->
-        VoltageAndStabilitySnapshot(hyperOs, vGuard, stability, busy)
+    ) { hyperOs, vGuard, stability, autoDrain, busy ->
+        VoltageAndStabilitySnapshot(hyperOs, vGuard, stability, autoDrain, busy)
     }
 
     val uiState: StateFlow<PixelGuardUiState> = combine(
@@ -143,6 +145,7 @@ class PixelGuardViewModel(
             hyperOsPower = vs.hyperOs,
             voltageGuard = vs.vGuard,
             stability = vs.stability,
+            autoDrainGuard = vs.autoDrain,
             powerAnalytics = analytics,
             memory = aux.telemetry,
             memoryCleanMode = aux.mode,
@@ -217,6 +220,9 @@ class PixelGuardViewModel(
                             recordSnapshot = tick % 10 == 0,
                             skipIfBusy = true
                         )
+                        if (prefs.autoDrainGuardEnabled) {
+                            repository.evaluateAutoDrainGuard()
+                        }
                     }
                     if (chargingFlipped || staleChargingProfile || tick == 0 || tick % 20 == 0) {
                         repository.evaluateAutomationRules()
@@ -545,6 +551,70 @@ class PixelGuardViewModel(
         }
     }
 
+    fun setAutoDrainGuardEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            runSafe {
+                repository.setAutoDrainGuardEnabled(enabled)
+                _snackbarEvents.tryEmit(
+                    if (enabled) "已開啟自動追蹤並鎖定高耗電背景" else "已關閉自動追蹤鎖定"
+                )
+            }
+        }
+    }
+
+    fun setAutoDrainScoreThreshold(threshold: Int) {
+        viewModelScope.launch {
+            runSafe {
+                repository.setAutoDrainScoreThreshold(threshold)
+                _snackbarEvents.tryEmit("自動鎖定耗電門檻已設為 $threshold+ 分")
+            }
+        }
+    }
+
+    fun setAutoDrainRequiredStrikes(strikes: Int) {
+        viewModelScope.launch {
+            runSafe {
+                repository.setAutoDrainRequiredStrikes(strikes)
+                _snackbarEvents.tryEmit("連續確認次數已設為 $strikes 次")
+            }
+        }
+    }
+
+    fun setAutoDrainPauseWhileCharging(pause: Boolean) {
+        viewModelScope.launch {
+            runSafe { repository.setAutoDrainPauseWhileCharging(pause) }
+        }
+    }
+
+    fun setAutoDrainNotifyOnLock(notify: Boolean) {
+        viewModelScope.launch {
+            runSafe { repository.setAutoDrainNotifyOnLock(notify) }
+        }
+    }
+
+    fun runAutoDrainScanNow() {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.runAutoDrainScanNow())
+        }
+    }
+
+    fun unlockPackageByName(packageName: String, appName: String) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.unlockPackageByName(packageName, appName))
+        }
+    }
+
+    fun unlockAndWhitelistPackage(packageName: String, appName: String) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.unlockAndWhitelistPackage(packageName, appName))
+        }
+    }
+
+    fun clearAutoDrainHistory() {
+        repository.clearAutoDrainHistory()
+        _snackbarEvents.tryEmit("已清除自動鎖定歷史紀錄")
+    }
+
     fun resetStabilityStats() {
         repository.resetStabilityStats()
         _snackbarEvents.tryEmit("已重設系統穩定性統計")
@@ -619,6 +689,7 @@ class PixelGuardViewModel(
         val hyperOs: com.pixelguard.core.model.HyperOsPowerState,
         val vGuard: com.pixelguard.core.domain.VoltageGuardOutcome,
         val stability: com.pixelguard.core.system.StabilitySnapshot,
+        val autoDrain: com.pixelguard.core.domain.AutoDrainGuardState,
         val busy: Boolean
     )
 

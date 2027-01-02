@@ -40,10 +40,7 @@ class MainActivity : ComponentActivity() {
         runCatching { enableEdgeToEdge() }
         requestNotificationPermissionIfNeeded()
 
-        if (intent?.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false) == true) {
-            requestedTab.intValue = 4
-            requestedTabNonce.intValue += 1
-        }
+        handleDeepLinkIntent(intent)
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -69,9 +66,19 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false)) {
-            requestedTab.intValue = 4
-            requestedTabNonce.intValue += 1
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        when {
+            intent?.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false) == true -> {
+                requestedTab.intValue = 4
+                requestedTabNonce.intValue += 1
+            }
+            intent?.getBooleanExtra(EXTRA_OPEN_ANALYTICS_TAB, false) == true -> {
+                requestedTab.intValue = 1
+                requestedTabNonce.intValue += 1
+            }
         }
     }
 
@@ -100,5 +107,9 @@ class MainActivity : ComponentActivity() {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_ANALYTICS_TAB = "extra_open_analytics_tab"
     }
 }

@@ -81,6 +81,11 @@ class AppContainer(context: Context) {
         smartKillEngine = smartKillEngine
     )
 
+    val autoDrainGuardEngine = com.pixelguard.core.domain.AutoDrainGuardEngine.create(
+        context = appContext,
+        smartKillEngine = smartKillEngine
+    )
+
     val repository = PixelGuardRepository(
         db = database,
         prefsRepo = preferences,
@@ -93,11 +98,50 @@ class AppContainer(context: Context) {
         policyEngine = policyEngine,
         automationEngine = automationEngine,
         voltageGuardEngine = voltageGuardEngine,
+        autoDrainGuardEngine = autoDrainGuardEngine,
         stabilityTracker = stabilityTracker,
         onVoltageAlertNotification = { title, body, dismiss ->
             handleVoltageGuardNotification(appContext, title, body, dismiss)
+        },
+        onAutoDrainNotification = { title, body ->
+            handleAutoDrainNotification(appContext, title, body)
+        },
+        onScheduleAutoDrainConfirmProbe = {
+            runCatching { RuleScheduleWorker.scheduleConfirmProbe(appContext, delayMinutes = 2L) }
         }
     )
+
+    private fun handleAutoDrainNotification(
+        ctx: Context,
+        title: String,
+        body: String
+    ) {
+        if (title.isBlank() || body.isBlank()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_OPEN_ANALYTICS_TAB, true)
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val pi = PendingIntent.getActivity(ctx, PixelGuardApp.NOTIF_ID_AUTO_DRAIN_GUARD, openIntent, piFlags)
+
+        val notif = NotificationCompat.Builder(ctx, PixelGuardApp.CHANNEL_AUTOMATION)
+            .setSmallIcon(R.drawable.ic_tile_bolt)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setSilent(true)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(PixelGuardApp.NOTIF_ID_AUTO_DRAIN_GUARD, notif) }
+    }
 
     private fun handleVoltageGuardNotification(
         ctx: Context,
@@ -246,5 +290,6 @@ class PixelGuardApp : Application() {
         const val CHANNEL_SHIZUKU = "pixelguard_shizuku"
         const val CHANNEL_OTA = "pixelguard_ota"
         const val NOTIF_ID_VOLTAGE_GUARD = 4003
+        const val NOTIF_ID_AUTO_DRAIN_GUARD = 4004
     }
 }

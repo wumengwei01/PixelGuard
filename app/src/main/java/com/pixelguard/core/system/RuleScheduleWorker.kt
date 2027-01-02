@@ -57,6 +57,11 @@ class RuleScheduleWorker(
                 Intent.ACTION_POWER_DISCONNECTED -> false
                 else -> null
             }
+            if (repo.shizukuState.value.isReady &&
+                (triggerReason == "PERIODIC" || triggerReason == REASON_AUTO_DRAIN_CONFIRM)
+            ) {
+                repo.refreshFullScan(recordSnapshot = triggerReason == "PERIODIC", skipIfBusy = true)
+            }
             val summaries = repo.evaluateAutomationRules(chargingOverride = chargingOverride)
             if (summaries.isNotEmpty()) {
                 postNotification(
@@ -119,7 +124,9 @@ class RuleScheduleWorker(
     companion object {
         private const val PERIODIC_WORK_NAME = "pixelguard_periodic_rule_eval"
         private const val IMMEDIATE_WORK_NAME = "pixelguard_immediate_rule_eval"
+        private const val CONFIRM_PROBE_WORK_NAME = "pixelguard_auto_drain_confirm"
         private const val KEY_TRIGGER_REASON = "trigger_reason"
+        const val REASON_AUTO_DRAIN_CONFIRM = "AUTO_DRAIN_CONFIRM"
         private const val NOTIF_ID_AUTOMATION = 4001
         private const val NOTIF_ID_SHIZUKU = 4002
 
@@ -141,6 +148,25 @@ class RuleScheduleWorker(
             WorkManager.getInstance(context).enqueueUniqueWork(
                 IMMEDIATE_WORK_NAME,
                 ExistingWorkPolicy.REPLACE,
+                req
+            )
+        }
+
+        /**
+         * Schedules a lightweight follow-up verification probe (default 2 minutes later) when
+         * AutoDrainGuard flags a high-drain suspect on strike 1, so persistent background drainers
+         * are confirmed and locked promptly without keeping a persistent wake-lock service.
+         */
+        fun scheduleConfirmProbe(context: Context, delayMinutes: Long = 2L) {
+            val req = OneTimeWorkRequestBuilder<RuleScheduleWorker>()
+                .setInitialDelay(delayMinutes.coerceAtLeast(1L), TimeUnit.MINUTES)
+                .setInputData(
+                    Data.Builder().putString(KEY_TRIGGER_REASON, REASON_AUTO_DRAIN_CONFIRM).build()
+                )
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                CONFIRM_PROBE_WORK_NAME,
+                ExistingWorkPolicy.KEEP,
                 req
             )
         }
