@@ -16,15 +16,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -482,24 +481,27 @@ fun VoltageGuardCard(
                             bat.isPowerSaveMode -> HyperOsPowerMode.POWER_SAVE
                             else -> HyperOsPowerMode.BALANCED
                         }
-                        FilterChip(
+                        com.pixelguard.ui.components.PixelOptionChip(
                             selected = effectiveMode == HyperOsPowerMode.POWER_SAVE,
                             enabled = state.shizuku.isReady && !state.isBusyAction,
                             onClick = { onSetHyperOsPowerMode(HyperOsPowerMode.POWER_SAVE) },
-                            label = { Text(vs.modePowerSave) }
+                            label = vs.modePowerSave,
+                            modifier = Modifier.weight(1f)
                         )
-                        FilterChip(
+                        com.pixelguard.ui.components.PixelOptionChip(
                             selected = effectiveMode == HyperOsPowerMode.BALANCED,
                             enabled = state.shizuku.isReady && !state.isBusyAction,
                             onClick = { onSetHyperOsPowerMode(HyperOsPowerMode.BALANCED) },
-                            label = { Text(vs.modeBalanced) }
+                            label = vs.modeBalanced,
+                            modifier = Modifier.weight(1f)
                         )
                         if (isHyperOs) {
-                            FilterChip(
+                            com.pixelguard.ui.components.PixelOptionChip(
                                 selected = effectiveMode == HyperOsPowerMode.PERFORMANCE,
                                 enabled = state.shizuku.isReady && !state.isBusyAction,
                                 onClick = { onSetHyperOsPowerMode(HyperOsPowerMode.PERFORMANCE) },
-                                label = { Text(vs.modePerformance) }
+                                label = vs.modePerformance,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -540,7 +542,7 @@ fun VoltageGuardCard(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.OpenInNew,
+                        imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.OpenInNew,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
@@ -604,13 +606,12 @@ fun VoltageGuardCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             VoltageGuardEngine.VOLTAGE_PRESETS_MV.forEach { presetMv ->
-                                FilterChip(
+                                com.pixelguard.ui.components.PixelOptionChip(
                                     selected = thresholdMv == presetMv,
                                     enabled = prefs.voltageGuardEnabled,
                                     onClick = { onSetVoltageThresholdMv(presetMv) },
-                                    label = {
-                                        Text(String.format(Locale.US, "%.2fV", presetMv / 1000f))
-                                    }
+                                    label = String.format(Locale.US, "%.2fV", presetMv / 1000f),
+                                    showCheckIcon = false
                                 )
                             }
                         }
@@ -632,13 +633,12 @@ fun VoltageGuardCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             VoltageGuardEngine.THERMAL_PRESETS_C.forEach { presetC ->
-                                FilterChip(
+                                com.pixelguard.ui.components.PixelOptionChip(
                                     selected = kotlin.math.abs(prefs.chargingThermalCapC - presetC) < 0.1f,
                                     enabled = prefs.voltageGuardEnabled,
                                     onClick = { onSetThermalCapC(presetC) },
-                                    label = {
-                                        Text(String.format(Locale.US, "%.0f°C", presetC))
-                                    }
+                                    label = String.format(Locale.US, "%.0f°C", presetC),
+                                    showCheckIcon = false
                                 )
                             }
                         }

@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         if (intent?.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false) == true) {
-            requestedTab.intValue = 3
+            requestedTab.intValue = 4
             requestedTabNonce.intValue += 1
         }
 
@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(OtaCheckWorker.EXTRA_OPEN_OTA_TAB, false)) {
-            requestedTab.intValue = 3
+            requestedTab.intValue = 4
             requestedTabNonce.intValue += 1
         }
     }

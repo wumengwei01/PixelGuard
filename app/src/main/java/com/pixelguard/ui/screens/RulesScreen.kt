@@ -22,7 +22,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -240,21 +239,29 @@ private fun AddRuleDialog(
                 )
 
                 Text(s.triggerConditionLabel, style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     listOf(TriggerType.BATTERY_LOW, TriggerType.TENSOR_THERMAL).forEach { t ->
-                        FilterChip(
+                        com.pixelguard.ui.components.PixelOptionChip(
                             selected = trigger == t,
                             onClick = { trigger = t },
-                            label = { Text(s.triggerTypeLabel(t)) }
+                            label = s.triggerTypeLabel(t),
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     listOf(TriggerType.NIGHT_SCHEDULE, TriggerType.CHARGING_STATE).forEach { t ->
-                        FilterChip(
+                        com.pixelguard.ui.components.PixelOptionChip(
                             selected = trigger == t,
                             onClick = { trigger = t },
-                            label = { Text(s.triggerTypeLabel(t)) }
+                            label = s.triggerTypeLabel(t),
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -277,16 +284,21 @@ private fun AddRuleDialog(
                 }
 
                 if (trigger != TriggerType.CHARGING_STATE) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.pixelguard.ui.components.PixelOptionChip(
                             selected = killMode == KillMode.SMART,
                             onClick = { killMode = KillMode.SMART },
-                            label = { Text(s.ruleKillSmartChip) }
+                            label = s.ruleKillSmartChip,
+                            modifier = Modifier.weight(1f)
                         )
-                        FilterChip(
+                        com.pixelguard.ui.components.PixelOptionChip(
                             selected = killMode == KillMode.DEEP,
                             onClick = { killMode = KillMode.DEEP },
-                            label = { Text(s.ruleKillDeepChip) }
+                            label = s.ruleKillDeepChip,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {

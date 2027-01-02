@@ -1,5 +1,7 @@
 package com.pixelguard.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -18,6 +20,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
@@ -53,20 +56,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.pixelguard.core.model.AppLanguage
 import com.pixelguard.core.ota.OtaCheckStatus
 import com.pixelguard.core.shizuku.ShizukuBridge
 import com.pixelguard.ui.screens.AppsControlScreen
 import com.pixelguard.ui.screens.DashboardScreen
 import com.pixelguard.ui.screens.DiagnosticsScreen
+import com.pixelguard.ui.screens.PowerAnalyticsScreen
 import com.pixelguard.ui.screens.RulesScreen
 
 private data class NavTab(val label: String, val icon: ImageVector)
+
+private const val TAB_OVERVIEW = 0
+private const val TAB_ANALYTICS = 1
+private const val TAB_APPS = 2
+private const val TAB_RULES = 3
+private const val TAB_SETTINGS = 4
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PixelGuardRootScreen(
     viewModel: PixelGuardViewModel,
-    requestedTab: Int = 0,
+    requestedTab: Int = TAB_OVERVIEW,
     requestedTabNonce: Int = 0
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -76,14 +87,22 @@ fun PixelGuardRootScreen(
     var selectedTab by rememberSaveable { mutableIntStateOf(requestedTab) }
 
     LaunchedEffect(requestedTab, requestedTabNonce) {
-        if (requestedTabNonce > 0 && requestedTab in 0..3) {
+        if (requestedTabNonce > 0 && requestedTab in TAB_OVERVIEW..TAB_SETTINGS) {
             selectedTab = requestedTab
         }
     }
 
-    val tabs = remember(s) {
+    val analyticsTabLabel = when (s.language.resolveEffective()) {
+        AppLanguage.ZH_CN -> "耗电"
+        AppLanguage.EN -> "Power"
+        AppLanguage.JA -> "消費"
+        else -> "耗電"
+    }
+
+    val tabs = remember(s, analyticsTabLabel) {
         listOf(
             NavTab(s.tabOverview, Icons.Rounded.Dashboard),
+            NavTab(analyticsTabLabel, Icons.Rounded.QueryStats),
             NavTab(s.tabApps, Icons.Rounded.Shield),
             NavTab(s.tabRules, Icons.Rounded.Bolt),
             NavTab(s.tabSettings, Icons.Rounded.Terminal)
@@ -117,7 +136,7 @@ fun PixelGuardRootScreen(
                 },
                 actions = {
                     AssistChip(
-                        onClick = { selectedTab = 3 },
+                        onClick = { selectedTab = TAB_SETTINGS },
                         label = {
                             Text(
                                 text = if (state.shizuku.isReady) s.shizukuReadyChip else s.shizukuOfflineChip,
@@ -163,7 +182,7 @@ fun PixelGuardRootScreen(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
                         icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) }
+                        label = { Text(tab.label, maxLines = 1) }
                     )
                 }
             }
@@ -175,7 +194,7 @@ fun PixelGuardRootScreen(
                 .padding(innerPadding)
         ) {
             val otaAvailable = state.otaStatus as? OtaCheckStatus.UpdateAvailable
-            if (otaAvailable != null && selectedTab != 3) {
+            if (otaAvailable != null && selectedTab != TAB_SETTINGS) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -205,7 +224,7 @@ fun PixelGuardRootScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
-                        FilledTonalButton(onClick = { selectedTab = 3 }) {
+                        FilledTonalButton(onClick = { selectedTab = TAB_SETTINGS }) {
                             Text(s.otaBannerButton)
                         }
                     }
@@ -220,12 +239,12 @@ fun PixelGuardRootScreen(
                     isInstalled = state.shizuku.isInstalled,
                     onRequestPermission = { viewModel.requestShizukuPermission() },
                     onOpenShizuku = { openShizukuOrDevSettings(context, state.shizuku.isInstalled) },
-                    onOpenGuide = { selectedTab = 3 }
+                    onOpenGuide = { selectedTab = TAB_SETTINGS }
                 )
             }
 
             when (selectedTab) {
-                0 -> DashboardScreen(
+                TAB_OVERVIEW -> DashboardScreen(
                     state = state,
                     onSetKillMode = viewModel::setKillMode,
                     onOneTapKill = viewModel::executeOneTapKill,
@@ -242,9 +261,16 @@ fun PixelGuardRootScreen(
                     onOpenDeveloperOptions = { openDeveloperOptions(context) },
                     onForceStopSingle = viewModel::forceStopSingle,
                     onForceStopAndLockSingle = viewModel::forceStopAndLockSingle,
-                    onNavigateToApps = { selectedTab = 1 }
+                    onNavigateToApps = { selectedTab = TAB_APPS }
                 )
-                1 -> AppsControlScreen(
+                TAB_ANALYTICS -> PowerAnalyticsScreen(
+                    state = state,
+                    onForceStopAndLockSingle = viewModel::forceStopAndLockSingle,
+                    onUnlockSingle = viewModel::unlockSingleApp,
+                    onToggleBgRestrict = viewModel::setAppBackgroundRestricted,
+                    onLockAllTopDrainers = viewModel::lockTopBackgroundDrainers
+                )
+                TAB_APPS -> AppsControlScreen(
                     state = state,
                     onSearchChange = viewModel::updateSearchQuery,
                     onFilterChange = viewModel::setAppFilter,
@@ -258,14 +284,14 @@ fun PixelGuardRootScreen(
                     onApplyRecommended = viewModel::applyRecommendedPolicies,
                     onRestoreAllDefaults = viewModel::restoreAllDefaults
                 )
-                2 -> RulesScreen(
+                TAB_RULES -> RulesScreen(
                     state = state,
                     onToggleRule = viewModel::toggleRuleEnabled,
                     onTestRunRule = viewModel::testRunRule,
                     onAddCustomRule = viewModel::addCustomRule,
                     onDeleteRule = viewModel::deleteCustomRule
                 )
-                3 -> DiagnosticsScreen(
+                TAB_SETTINGS -> DiagnosticsScreen(
                     state = state,
                     onRequestPermission = viewModel::requestShizukuPermission,
                     onRefresh = viewModel::refreshNow,
@@ -282,6 +308,19 @@ fun PixelGuardRootScreen(
                     onCheckOtaNow = viewModel::checkForOtaUpdate,
                     onDownloadOta = viewModel::downloadAndInstallOta,
                     onInstallOtaFile = viewModel::installDownloadedOta,
+                    onCopyStabilityReport = {
+                        val report = state.stability.buildDiagnosticReport(
+                            deviceModel = state.device.model,
+                            osLabel = state.device.osDisplayLabel,
+                            androidLabel = state.device.androidVersionLabel
+                        )
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        runCatching {
+                            cm?.setPrimaryClip(ClipData.newPlainText("PixelGuard Stability Report", report))
+                        }
+                        viewModel.notifyMessage("已複製系統穩定性診斷報告至剪貼簿")
+                    },
+                    onResetStabilityStats = viewModel::resetStabilityStats,
                     onClearLogs = viewModel::clearAuditLogs
                 )
             }

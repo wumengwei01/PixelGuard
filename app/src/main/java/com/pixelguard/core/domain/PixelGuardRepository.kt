@@ -54,11 +54,13 @@ class PixelGuardRepository(
     private val policyEngine: BackgroundPolicyEngine,
     private val automationEngine: AutomationRuleEngine,
     private val voltageGuardEngine: VoltageGuardEngine,
+    private val stabilityTracker: com.pixelguard.core.system.StabilityTracker = com.pixelguard.core.system.StabilityTracker(),
     private val onVoltageAlertNotification: (title: String?, body: String?, dismiss: Boolean) -> Unit = { _, _, _ -> }
 ) {
     val deviceProfile: DeviceProfile = telemetrySource.readDeviceProfile()
     val shizukuState: StateFlow<ShizukuConnectionState> = executor.connectionState
     val preferences: Flow<PixelGuardPreferences> = prefsRepo.preferences
+    val stabilitySnapshot: StateFlow<com.pixelguard.core.system.StabilitySnapshot> = stabilityTracker.snapshot
 
     private val scanMutex = Mutex()
     private val actionMutex = Mutex()
@@ -105,13 +107,31 @@ class PixelGuardRepository(
         .map { list -> list.map { it.toDomain() } }
 
     val powerHistory: Flow<List<PowerSamplePoint>> = db.powerSnapshotDao()
-        .observeRecent(20)
+        .observeRecent(120)
         .map { list -> list.reversed().map { it.toSamplePoint() } }
+
+    fun resetStabilityStats() = stabilityTracker.resetStats()
+
+    fun recordUiHandledError(source: String, throwable: Throwable) =
+        stabilityTracker.recordHandledError(source, throwable)
 
     suspend fun initializeDefaults() = withContext(Dispatchers.IO) {
         val defaultEntities = AutomationRuleEngine.defaultRules()
             .map { AutomationRuleEntity.fromDomain(it) }
         db.automationRuleDao().insertDefaults(defaultEntities)
+        ensureBatterySessionInitialized(_batteryTelemetry.value)
+    }
+
+    private suspend fun ensureBatterySessionInitialized(battery: BatteryTelemetry) {
+        runCatching {
+            val prefs = prefsRepo.current()
+            if (prefs.batterySessionStartMs <= 0L || prefs.batterySessionStartLevel !in 0..100) {
+                prefsRepo.updateBatterySession(
+                    startMs = System.currentTimeMillis(),
+                    startLevel = battery.levelPercent
+                )
+            }
+        }
     }
 
     fun refreshShizuku() = executor.refreshConnectionState()
@@ -155,13 +175,17 @@ class PixelGuardRepository(
         skipIfBusy: Boolean = false
     ): List<ManagedAppInfo> = withContext(Dispatchers.IO) {
         if (skipIfBusy) {
-            if (!scanMutex.tryLock()) return@withContext _managedApps.value
+            if (!scanMutex.tryLock()) {
+                stabilityTracker.recordScanResult(success = true, skippedBusy = true)
+                return@withContext _managedApps.value
+            }
         } else {
             scanMutex.lock()
         }
         try {
             _isScanning.value = true
             val battery = refreshBatteryOnly()
+            ensureBatterySessionInitialized(battery)
             refreshMemoryOnly()
             refreshHyperOsPowerState()
             val installed = telemetrySource.getInstalledApps(includeSystem = false)
@@ -237,9 +261,11 @@ class PixelGuardRepository(
 
             if (recordSnapshot) {
                 runCatching {
-                    val activeBgCount = merged.count {
+                    val activeBgApps = merged.filter {
                         it.processState == ProcessState.RUNNING_BACKGROUND && !it.isProtected
                     }
+                    val topDrainer = activeBgApps.maxByOrNull { it.drainScore }
+                        ?: merged.firstOrNull { !it.isProtected && it.drainScore > 0 }
                     val dischargeMa = if (battery.isCharging) 0 else kotlin.math.abs(battery.currentNowMa)
                     db.powerSnapshotDao().insert(
                         PowerSnapshotEntity(
@@ -247,7 +273,11 @@ class PixelGuardRepository(
                             batteryLevel = battery.levelPercent,
                             dischargeMa = dischargeMa,
                             temperatureC = battery.temperatureC,
-                            activeBgCount = activeBgCount
+                            activeBgCount = activeBgApps.size,
+                            voltageMv = battery.voltageMv,
+                            topDrainerPkg = topDrainer?.packageName.orEmpty(),
+                            topDrainerName = topDrainer?.appName.orEmpty(),
+                            topDrainerScore = topDrainer?.drainScore ?: 0
                         )
                     )
                     val cutoff = System.currentTimeMillis() - 48L * 60 * 60 * 1000
@@ -255,10 +285,15 @@ class PixelGuardRepository(
                 }
             }
 
+            stabilityTracker.recordScanResult(success = true, skippedBusy = false)
             merged
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            stabilityTracker.recordScanResult(
+                success = false,
+                errorMessage = "${t.javaClass.simpleName}: ${t.message.orEmpty()}"
+            )
             _managedApps.value
         } finally {
             _isScanning.value = false
@@ -505,10 +540,56 @@ class PixelGuardRepository(
     suspend fun onPowerConnectionChanged(isCharging: Boolean) = withContext(Dispatchers.IO) {
         val immediate = telemetrySource.readBatteryTelemetry().copy(isCharging = isCharging)
         _batteryTelemetry.value = immediate
+        runCatching {
+            val now = System.currentTimeMillis()
+            val prefs = prefsRepo.current()
+            if (isCharging) {
+                val prevDuration = if (prefs.batterySessionStartMs > 0L) {
+                    (now - prefs.batterySessionStartMs).coerceAtLeast(0L)
+                } else {
+                    null
+                }
+                prefsRepo.updateBatterySession(
+                    startMs = now,
+                    startLevel = immediate.levelPercent,
+                    lastDischargeDurationMs = prevDuration
+                )
+            } else {
+                // Cable unplugged -> start fresh battery-powered runtime counter
+                prefsRepo.updateBatterySession(
+                    startMs = now,
+                    startLevel = immediate.levelPercent
+                )
+            }
+        }
         evaluateAutomationRules(chargingOverride = isCharging)
         delay(500L)
         refreshBatteryOnly()
         refreshHyperOsPowerState()
+    }
+
+    suspend fun lockTopBackgroundDrainers(): String = withContext(Dispatchers.IO) {
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock "Shizuku 尚未連線，無法鎖定背景優化"
+            }
+            val apps = _managedApps.value.ifEmpty { refreshFullScan(recordSnapshot = false) }
+            val candidates = apps
+                .filter { !it.isProtected && !it.isDeepLocked && (it.processState == ProcessState.RUNNING_BACKGROUND || it.drainScore >= 35) }
+                .sortedByDescending { it.drainScore }
+            if (candidates.isEmpty()) {
+                return@withLock "目前沒有需要額外鎖定的高耗電背景程式"
+            }
+            var locked = 0
+            for (app in candidates) {
+                val (ok, _) = smartKillEngine.forceStopSingle(app, lock = true)
+                if (ok) locked++
+            }
+            val msg = "已完成背景優化：強制停止並鎖定 $locked 個高耗電背景程式"
+            recordAudit(AuditSource.POLICY, msg, "lockTopBackgroundDrainers($locked)", locked > 0)
+            refreshFullScan(recordSnapshot = true)
+            msg
+        }
     }
 
     suspend fun setHyperOsPowerMode(

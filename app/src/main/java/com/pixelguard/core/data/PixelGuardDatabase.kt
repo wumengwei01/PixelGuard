@@ -107,13 +107,22 @@ data class PowerSnapshotEntity(
     val batteryLevel: Int,
     val dischargeMa: Int,
     val temperatureC: Float,
-    val activeBgCount: Int
+    val activeBgCount: Int,
+    val voltageMv: Int = 3900,
+    val topDrainerPkg: String = "",
+    val topDrainerName: String = "",
+    val topDrainerScore: Int = 0
 ) {
     fun toSamplePoint(): PowerSamplePoint = PowerSamplePoint(
         timestampMs = timestampMs,
         dischargeMa = dischargeMa,
         temperatureC = temperatureC,
-        activeBgCount = activeBgCount
+        activeBgCount = activeBgCount,
+        batteryLevel = batteryLevel,
+        voltageMv = voltageMv,
+        topDrainerPkg = topDrainerPkg,
+        topDrainerName = topDrainerName,
+        topDrainerScore = topDrainerScore
     )
 }
 
@@ -218,7 +227,7 @@ interface ActionAuditDao {
         PowerSnapshotEntity::class,
         ActionAuditEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PixelGuardDatabase : RoomDatabase() {
@@ -236,13 +245,22 @@ abstract class PixelGuardDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE power_snapshots ADD COLUMN voltageMv INTEGER NOT NULL DEFAULT 3900")
+                db.execSQL("ALTER TABLE power_snapshots ADD COLUMN topDrainerPkg TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE power_snapshots ADD COLUMN topDrainerName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE power_snapshots ADD COLUMN topDrainerScore INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context): PixelGuardDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 PixelGuardDatabase::class.java,
                 "pixelguard.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }

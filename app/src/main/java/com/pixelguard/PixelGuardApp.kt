@@ -37,10 +37,11 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
+    val stabilityTracker = com.pixelguard.core.system.StabilityTracker.create(appContext)
     val database = PixelGuardDatabase.build(appContext)
     val preferences = PreferencesRepository(appContext)
     val telemetrySource = DeviceTelemetrySource(appContext)
-    val shizukuBridge = ShizukuBridge(appContext)
+    val shizukuBridge = ShizukuBridge(appContext, stabilityTracker)
     val otaUpdateManager = OtaUpdateManager(appContext)
 
     val safetyGuard = SafetyWhitelistGuard(
@@ -92,6 +93,7 @@ class AppContainer(context: Context) {
         policyEngine = policyEngine,
         automationEngine = automationEngine,
         voltageGuardEngine = voltageGuardEngine,
+        stabilityTracker = stabilityTracker,
         onVoltageAlertNotification = { title, body, dismiss ->
             handleVoltageGuardNotification(appContext, title, body, dismiss)
         }
@@ -178,6 +180,7 @@ class PixelGuardApp : Application() {
         super.onCreate()
         createNotificationChannels()
         container = AppContainer(this)
+        runCatching { container.stabilityTracker.installCrashHandler() }
         runCatching { container.shizukuBridge.registerLifecycleListeners() }
         registerDynamicPowerListeners()
 

@@ -119,8 +119,126 @@ data class PowerSamplePoint(
     val timestampMs: Long,
     val dischargeMa: Int,
     val temperatureC: Float,
-    val activeBgCount: Int
-)
+    val activeBgCount: Int,
+    val batteryLevel: Int = 100,
+    val voltageMv: Int = 3900,
+    val topDrainerPkg: String = "",
+    val topDrainerName: String = "",
+    val topDrainerScore: Int = 0
+) {
+    val perCellVoltageMv: Int
+        get() = if (voltageMv >= 6000) voltageMv / 2 else voltageMv
+}
+
+data class PowerAnalyticsSummary(
+    val sampleCount: Int = 0,
+    val isCharging: Boolean = false,
+    val sessionElapsedMs: Long = 0L,
+    val lastDischargeDurationMs: Long = 0L,
+    val sessionStartLevel: Int = -1,
+    val currentLevel: Int = 100,
+    val consumedPercent: Int = 0,
+    val drainRatePercentPerHour: Float? = null,
+    val estimatedRemainingHours: Float? = null,
+    val maxDischargeMa: Int = 0,
+    val minDischargeMa: Int = 0,
+    val avgDischargeMa: Int = 0,
+    val maxTempC: Float = 0f,
+    val minTempC: Float = 0f,
+    val maxVoltageMv: Int = 0,
+    val minVoltageMv: Int = 0,
+    val maxBatteryLevel: Int = 0,
+    val minBatteryLevel: Int = 0,
+    val maxActiveBgCount: Int = 0,
+    val historicalDrainerCounts: Map<String, Int> = emptyMap()
+) {
+    companion object {
+        fun compute(
+            history: List<PowerSamplePoint>,
+            currentBattery: BatteryTelemetry,
+            sessionStartMs: Long,
+            sessionStartLevel: Int,
+            lastDischargeDurationMs: Long,
+            nowMs: Long = System.currentTimeMillis()
+        ): PowerAnalyticsSummary {
+            val effectiveStartMs = when {
+                sessionStartMs > 0L -> sessionStartMs
+                history.isNotEmpty() -> history.first().timestampMs
+                else -> nowMs
+            }
+            val elapsedMs = (nowMs - effectiveStartMs).coerceAtLeast(0L)
+            val startLvl = when {
+                sessionStartLevel in 0..100 -> sessionStartLevel
+                history.isNotEmpty() -> history.first().batteryLevel
+                else -> currentBattery.levelPercent
+            }
+            val consumed = if (!currentBattery.isCharging) {
+                (startLvl - currentBattery.levelPercent).coerceAtLeast(0)
+            } else {
+                0
+            }
+            val elapsedHours = elapsedMs / 3_600_000f
+            val drainRate = if (!currentBattery.isCharging && elapsedMs >= 5 * 60_000L && consumed >= 1) {
+                (consumed / elapsedHours).coerceIn(0.2f, 100f)
+            } else {
+                null
+            }
+            val remainingHours = drainRate?.let { rate ->
+                if (rate > 0f) (currentBattery.levelPercent / rate).coerceIn(0.1f, 99.9f) else null
+            }
+
+            val allPoints = if (history.isEmpty()) {
+                listOf(
+                    PowerSamplePoint(
+                        timestampMs = currentBattery.timestampMs,
+                        dischargeMa = if (currentBattery.isCharging) 0 else kotlin.math.abs(currentBattery.currentNowMa),
+                        temperatureC = currentBattery.temperatureC,
+                        activeBgCount = 0,
+                        batteryLevel = currentBattery.levelPercent,
+                        voltageMv = currentBattery.voltageMv
+                    )
+                )
+            } else {
+                history
+            }
+
+            val nonZeroMa = allPoints.map { it.dischargeMa }.filter { it > 0 }
+            val maxMa = nonZeroMa.maxOrNull() ?: allPoints.maxOf { it.dischargeMa }
+            val minMa = nonZeroMa.minOrNull() ?: allPoints.minOf { it.dischargeMa }
+            val avgMa = if (nonZeroMa.isNotEmpty()) nonZeroMa.average().toInt() else 0
+
+            val drainerCounts = mutableMapOf<String, Int>()
+            for (pt in history) {
+                if (pt.topDrainerPkg.isNotBlank()) {
+                    drainerCounts[pt.topDrainerPkg] = (drainerCounts[pt.topDrainerPkg] ?: 0) + 1
+                }
+            }
+
+            return PowerAnalyticsSummary(
+                sampleCount = history.size,
+                isCharging = currentBattery.isCharging,
+                sessionElapsedMs = elapsedMs,
+                lastDischargeDurationMs = lastDischargeDurationMs,
+                sessionStartLevel = startLvl,
+                currentLevel = currentBattery.levelPercent,
+                consumedPercent = consumed,
+                drainRatePercentPerHour = drainRate,
+                estimatedRemainingHours = remainingHours,
+                maxDischargeMa = maxMa,
+                minDischargeMa = minMa,
+                avgDischargeMa = avgMa,
+                maxTempC = allPoints.maxOf { it.temperatureC },
+                minTempC = allPoints.minOf { it.temperatureC },
+                maxVoltageMv = allPoints.maxOf { it.perCellVoltageMv },
+                minVoltageMv = allPoints.minOf { it.perCellVoltageMv },
+                maxBatteryLevel = allPoints.maxOf { it.batteryLevel },
+                minBatteryLevel = allPoints.minOf { it.batteryLevel },
+                maxActiveBgCount = allPoints.maxOf { it.activeBgCount },
+                historicalDrainerCounts = drainerCounts
+            )
+        }
+    }
+}
 
 enum class MemoryCleanMode(val labelZh: String) {
     STANDARD("標準釋放"),

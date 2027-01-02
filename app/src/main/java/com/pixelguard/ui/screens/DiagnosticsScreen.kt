@@ -29,7 +29,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -84,6 +83,8 @@ fun DiagnosticsScreen(
     onCheckOtaNow: () -> Unit,
     onDownloadOta: (OtaReleaseInfo) -> Unit,
     onInstallOtaFile: (String) -> Unit,
+    onCopyStabilityReport: () -> Unit,
+    onResetStabilityStats: () -> Unit,
     onClearLogs: () -> Unit
 ) {
     val s = LocalAppStrings.current
@@ -109,7 +110,16 @@ fun DiagnosticsScreen(
             )
         }
 
-        // 1. Appearance (3 Theme Modes + 3 Dark Styles) & Multi-Language Card
+        // 1. Runtime Stability Tracker Card
+        item {
+            StabilityTrackerCard(
+                snapshot = state.stability,
+                onCopyReport = onCopyStabilityReport,
+                onResetStats = onResetStabilityStats
+            )
+        }
+
+        // 2. Appearance (3 Theme Modes + 3 Dark Styles) & Multi-Language Card
         item {
             AppearanceAndLanguageCard(
                 themeMode = state.preferences.themeMode,
@@ -124,7 +134,7 @@ fun DiagnosticsScreen(
             )
         }
 
-        // 2. Shizuku Dual-Track Diagnostics Card
+        // 3. Shizuku Dual-Track Diagnostics Card
         item {
             Card(
                 shape = RoundedCornerShape(24.dp),
@@ -525,13 +535,13 @@ private fun AppearanceAndLanguageCard(
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ThemeMode.entries.forEach { mode ->
-                        FilterChip(
+                        com.pixelguard.ui.components.PixelOptionChip(
                             selected = themeMode == mode,
                             onClick = { onSetThemeMode(mode) },
-                            label = { Text(s.themeModeLabel(mode)) }
+                            label = s.themeModeLabel(mode)
                         )
                     }
                 }
@@ -551,7 +561,7 @@ private fun AppearanceAndLanguageCard(
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     DarkStyle.entries.forEach { style ->
                         val swatchColor = when (style) {
@@ -559,8 +569,9 @@ private fun AppearanceAndLanguageCard(
                             DarkStyle.AMOLED_BLACK -> Color(0xFF000000)
                             DarkStyle.MIDNIGHT_BLUE -> Color(0xFF0E1D38)
                         }
-                        FilterChip(
-                            selected = darkStyle == style,
+                        val isSelected = darkStyle == style
+                        com.pixelguard.ui.components.PixelOptionChip(
+                            selected = isSelected,
                             onClick = { onSetDarkStyle(style) },
                             leadingIcon = {
                                 Box(
@@ -568,10 +579,14 @@ private fun AppearanceAndLanguageCard(
                                         .size(14.dp)
                                         .clip(CircleShape)
                                         .background(swatchColor)
-                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                        .border(
+                                            width = if (isSelected) 2.dp else 1.2.dp,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.outline,
+                                            shape = CircleShape
+                                        )
                                 )
                             },
-                            label = { Text(s.darkStyleLabel(style)) }
+                            label = s.darkStyleLabel(style)
                         )
                     }
                 }
@@ -625,7 +640,7 @@ private fun AppearanceAndLanguageCard(
                 }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AppLanguage.entries.forEach { lang ->
                         val label = if (lang == AppLanguage.SYSTEM) {
@@ -633,10 +648,10 @@ private fun AppearanceAndLanguageCard(
                         } else {
                             lang.nativeLabel
                         }
-                        FilterChip(
+                        com.pixelguard.ui.components.PixelOptionChip(
                             selected = appLanguage == lang,
                             onClick = { onSetAppLanguage(lang) },
-                            label = { Text(label) }
+                            label = label
                         )
                     }
                 }

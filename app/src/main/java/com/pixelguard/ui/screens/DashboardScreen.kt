@@ -30,7 +30,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -158,7 +157,7 @@ fun DashboardScreen(
 
         // 5. Power Trend Chart
         item {
-            PowerTrendCard(history = state.powerHistory)
+            PowerTrendCard(history = state.powerHistory.takeLast(20))
         }
 
         // 5. Top Drainers Header
@@ -409,10 +408,9 @@ private fun OneTapKillCard(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = s.killEngineTitle,
@@ -420,16 +418,23 @@ private fun OneTapKillCard(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    com.pixelguard.ui.components.PixelOptionChip(
                         selected = mode == KillMode.SMART,
                         onClick = { onSetMode(KillMode.SMART) },
-                        label = { Text(s.killModeSmartChip) }
+                        label = s.killModeSmartChip,
+                        onPrimaryContainer = true,
+                        modifier = Modifier.weight(1f)
                     )
-                    FilterChip(
+                    com.pixelguard.ui.components.PixelOptionChip(
                         selected = mode == KillMode.DEEP,
                         onClick = { onSetMode(KillMode.DEEP) },
-                        label = { Text(s.killModeDeepChip) }
+                        label = s.killModeDeepChip,
+                        onPrimaryContainer = true,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -480,16 +485,17 @@ private fun OneTapKillCard(
             if (lockedCount > 0) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -502,7 +508,9 @@ private fun OneTapKillCard(
                             Text(
                                 text = s.lockedCountLabel(lockedCount),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         TextButton(
@@ -516,7 +524,7 @@ private fun OneTapKillCard(
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text(s.unlockAllBtn)
+                            Text(s.unlockAllBtn, maxLines = 1)
                         }
                     }
                 }
@@ -740,10 +748,9 @@ private fun MemoryCleanerCard(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -762,16 +769,23 @@ private fun MemoryCleanerCard(
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    com.pixelguard.ui.components.PixelOptionChip(
                         selected = mode == MemoryCleanMode.STANDARD,
                         onClick = { onSetMode(MemoryCleanMode.STANDARD) },
-                        label = { Text(s.memModeStandardChip) }
+                        label = s.memModeStandardChip,
+                        onPrimaryContainer = true,
+                        modifier = Modifier.weight(1f)
                     )
-                    FilterChip(
+                    com.pixelguard.ui.components.PixelOptionChip(
                         selected = mode == MemoryCleanMode.DEEP,
                         onClick = { onSetMode(MemoryCleanMode.DEEP) },
-                        label = { Text(s.memModeDeepChip) }
+                        label = s.memModeDeepChip,
+                        onPrimaryContainer = true,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }

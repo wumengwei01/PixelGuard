@@ -51,6 +51,8 @@ data class PixelGuardUiState(
     val battery: BatteryTelemetry = BatteryTelemetry(),
     val hyperOsPower: com.pixelguard.core.model.HyperOsPowerState = com.pixelguard.core.model.HyperOsPowerState(),
     val voltageGuard: com.pixelguard.core.domain.VoltageGuardOutcome = com.pixelguard.core.domain.VoltageGuardOutcome(),
+    val stability: com.pixelguard.core.system.StabilitySnapshot = com.pixelguard.core.system.StabilitySnapshot(),
+    val powerAnalytics: com.pixelguard.core.model.PowerAnalyticsSummary = com.pixelguard.core.model.PowerAnalyticsSummary(),
     val memory: MemoryTelemetry = MemoryTelemetry(),
     val memoryCleanMode: MemoryCleanMode = MemoryCleanMode.STANDARD,
     val lastMemoryClean: MemoryCleanReport? = null,
@@ -112,26 +114,36 @@ class PixelGuardViewModel(
         MemoryAndOtaSnapshot(mem, mode, report, otaStatus, otaDownload)
     }
 
-    private val voltageAndBusyFlows = combine(
+    private val voltageAndStabilityFlows = combine(
         repository.hyperOsPowerState,
         repository.voltageGuardOutcome,
+        repository.stabilitySnapshot,
         _isBusyAction
-    ) { hyperOs, vGuard, busy ->
-        Triple(hyperOs, vGuard, busy)
+    ) { hyperOs, vGuard, stability, busy ->
+        VoltageAndStabilitySnapshot(hyperOs, vGuard, stability, busy)
     }
 
     val uiState: StateFlow<PixelGuardUiState> = combine(
         coreFlows,
         secondaryFlows,
         memoryAndOtaFlows,
-        voltageAndBusyFlows
-    ) { core, sec, aux, (hyperOs, vGuard, busy) ->
+        voltageAndStabilityFlows
+    ) { core, sec, aux, vs ->
+        val analytics = com.pixelguard.core.model.PowerAnalyticsSummary.compute(
+            history = sec.history,
+            currentBattery = core.battery,
+            sessionStartMs = core.prefs.batterySessionStartMs,
+            sessionStartLevel = core.prefs.batterySessionStartLevel,
+            lastDischargeDurationMs = core.prefs.lastDischargeDurationMs
+        )
         PixelGuardUiState(
             device = repository.deviceProfile,
             shizuku = core.shizuku,
             battery = core.battery,
-            hyperOsPower = hyperOs,
-            voltageGuard = vGuard,
+            hyperOsPower = vs.hyperOs,
+            voltageGuard = vs.vGuard,
+            stability = vs.stability,
+            powerAnalytics = analytics,
             memory = aux.telemetry,
             memoryCleanMode = aux.mode,
             lastMemoryClean = aux.lastReport,
@@ -144,7 +156,7 @@ class PixelGuardViewModel(
             powerHistory = sec.history,
             capabilities = repository.getCapabilityChecks(),
             isScanning = core.scanning,
-            isBusyAction = busy,
+            isBusyAction = vs.busy,
             searchQuery = sec.query,
             appFilter = sec.filter
         )
@@ -527,6 +539,21 @@ class PixelGuardViewModel(
         }
     }
 
+    fun lockTopBackgroundDrainers() {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.lockTopBackgroundDrainers())
+        }
+    }
+
+    fun resetStabilityStats() {
+        repository.resetStabilityStats()
+        _snackbarEvents.tryEmit("已重設系統穩定性統計")
+    }
+
+    fun notifyMessage(message: String) {
+        _snackbarEvents.tryEmit(message)
+    }
+
     fun clearAuditLogs() {
         viewModelScope.launch {
             runSafe {
@@ -546,6 +573,7 @@ class PixelGuardViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                repository.recordUiHandledError("ViewModelAction", t)
                 _snackbarEvents.tryEmit("操作發生異常：${t.message ?: t.javaClass.simpleName}")
             } finally {
                 _isBusyAction.value = false
@@ -558,8 +586,8 @@ class PixelGuardViewModel(
             block()
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
-            // Keep UI telemetry loop resilient against transient system/DB errors
+        } catch (t: Throwable) {
+            repository.recordUiHandledError("TelemetryLoop", t)
         }
     }
 
@@ -585,6 +613,13 @@ class PixelGuardViewModel(
         val lastReport: MemoryCleanReport?,
         val otaStatus: OtaCheckStatus,
         val otaDownload: OtaDownloadState
+    )
+
+    private data class VoltageAndStabilitySnapshot(
+        val hyperOs: com.pixelguard.core.model.HyperOsPowerState,
+        val vGuard: com.pixelguard.core.domain.VoltageGuardOutcome,
+        val stability: com.pixelguard.core.system.StabilitySnapshot,
+        val busy: Boolean
     )
 
     class Factory(private val repository: PixelGuardRepository) : ViewModelProvider.Factory {

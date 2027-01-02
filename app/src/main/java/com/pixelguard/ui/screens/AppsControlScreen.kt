@@ -27,7 +27,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -148,10 +147,10 @@ fun AppsControlScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             AppListFilter.entries.forEach { f ->
-                FilterChip(
+                com.pixelguard.ui.components.PixelOptionChip(
                     selected = state.appFilter == f,
                     onClick = { onFilterChange(f) },
-                    label = { Text(s.appFilterLabel(f)) }
+                    label = s.appFilterLabel(f)
                 )
             }
         }
@@ -342,15 +341,16 @@ private fun AppControlCard(
                             fontWeight = FontWeight.Medium
                         )
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             StandbyBucket.entries.forEach { bucket ->
-                                FilterChip(
+                                com.pixelguard.ui.components.PixelOptionChip(
                                     selected = app.standbyBucket == bucket,
                                     onClick = { onSetBucket(bucket) },
                                     enabled = shizukuReady && !isLocked,
-                                    label = { Text(s.standbyBucketLabel(bucket)) }
+                                    label = s.standbyBucketLabel(bucket),
+                                    showCheckIcon = false
                                 )
                             }
                         }

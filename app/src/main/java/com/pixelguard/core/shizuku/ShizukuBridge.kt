@@ -28,7 +28,10 @@ import rikka.shizuku.Shizuku
  * Manages Shizuku binder lifecycle, runtime permission checks, and remote UserService IPC
  * with automatic DeadObjectException recovery and bounded IPC timeouts.
  */
-class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
+class ShizukuBridge(
+    private val context: Context,
+    private val stabilityTracker: com.pixelguard.core.system.StabilityTracker? = null
+) : PrivilegedExecutor {
 
     companion object {
         const val SHIZUKU_MANAGER_PACKAGE = "moe.shizuku.privileged.api"
@@ -45,6 +48,7 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
 
     private val lock = Any()
     private var listenersRegistered = false
+    private var hadConnectedBefore = false
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -63,6 +67,10 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
                 remoteService = aidl
                 lastBindError = null
                 val uid = runCatching { aidl.uid }.getOrDefault(-1)
+                if (hadConnectedBefore) {
+                    stabilityTracker?.recordShizukuReconnect()
+                }
+                hadConnectedBefore = true
                 _connectionState.value = _connectionState.value.copy(
                     isInstalled = true,
                     isBinderAlive = true,
@@ -76,6 +84,7 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             remoteService = null
+            stabilityTracker?.recordShizukuDisconnect("UserService disconnected")
             _connectionState.value = _connectionState.value.copy(
                 isUserServiceBound = false,
                 statusMessage = "Shizuku 特權服務已中斷，正在嘗試重連..."
@@ -90,6 +99,7 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         remoteService = null
         lastBindAttemptMs = 0L
+        stabilityTracker?.recordShizukuDisconnect("Shizuku binder dead")
         _connectionState.value = ShizukuConnectionState(
             isInstalled = isShizukuInstalled(),
             isBinderAlive = false,
@@ -269,30 +279,59 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
         val alive = runCatching { svc.asBinder().pingBinder() }.getOrDefault(false)
         if (!alive) {
             remoteService = null
+            stabilityTracker?.recordShizukuDisconnect("Binder ping failed before IPC")
             refreshConnectionState()
             return@withContext fallback
         }
+        val startNs = System.nanoTime()
+        var succeeded = false
+        var errMsg: String? = null
         val result = withTimeoutOrNull(IPC_TIMEOUT_MS) {
             try {
-                block(svc)
+                val res = block(svc)
+                succeeded = true
+                res
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: DeadObjectException) {
+            } catch (e: DeadObjectException) {
                 remoteService = null
+                errMsg = "DeadObjectException"
+                stabilityTracker?.recordShizukuDisconnect("DeadObjectException during IPC")
                 refreshConnectionState()
                 fallback
-            } catch (_: RemoteException) {
+            } catch (e: RemoteException) {
                 remoteService = null
+                errMsg = "RemoteException: ${e.message.orEmpty()}"
+                stabilityTracker?.recordShizukuDisconnect("RemoteException during IPC")
                 refreshConnectionState()
                 fallback
-            } catch (_: SecurityException) {
+            } catch (e: SecurityException) {
+                errMsg = "SecurityException: ${e.message.orEmpty()}"
                 refreshConnectionState()
                 fallback
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                errMsg = "${t.javaClass.simpleName}: ${t.message.orEmpty()}"
                 fallback
             }
         }
-        result ?: fallback
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        if (result == null) {
+            stabilityTracker?.recordIpcCall(
+                success = false,
+                latencyMs = elapsedMs,
+                timedOut = true,
+                errorMessage = "IPC timed out after ${IPC_TIMEOUT_MS}ms"
+            )
+            fallback
+        } else {
+            stabilityTracker?.recordIpcCall(
+                success = succeeded,
+                latencyMs = elapsedMs,
+                timedOut = false,
+                errorMessage = errMsg
+            )
+            result
+        }
     }
 
     private fun parseExecResult(raw: String): PrivilegedCommandResult {

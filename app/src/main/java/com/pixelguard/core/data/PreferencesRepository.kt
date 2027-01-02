@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.pixelguard.core.model.AppLanguage
@@ -42,7 +43,10 @@ data class PixelGuardPreferences(
     val voltageAlertThresholdMv: Int = 4250,
     val chargingThermalCapC: Float = 39.0f,
     val voltageNotifyUnplug: Boolean = true,
-    val voltageAutoMitigateLoad: Boolean = true
+    val voltageAutoMitigateLoad: Boolean = true,
+    val batterySessionStartMs: Long = 0L,
+    val batterySessionStartLevel: Int = -1,
+    val lastDischargeDurationMs: Long = 0L
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -64,6 +68,9 @@ class PreferencesRepository(private val context: Context) {
         val CHARGING_THERMAL_CAP_C = floatPreferencesKey("charging_thermal_cap_c")
         val VOLTAGE_NOTIFY_UNPLUG = booleanPreferencesKey("voltage_notify_unplug")
         val VOLTAGE_AUTO_MITIGATE = booleanPreferencesKey("voltage_auto_mitigate_load")
+        val BATTERY_SESSION_START_MS = longPreferencesKey("battery_session_start_ms")
+        val BATTERY_SESSION_START_LEVEL = intPreferencesKey("battery_session_start_level")
+        val LAST_DISCHARGE_DURATION_MS = longPreferencesKey("last_discharge_duration_ms")
     }
 
     val preferences: Flow<PixelGuardPreferences> = context.pixelGuardDataStore.data
@@ -101,7 +108,10 @@ class PreferencesRepository(private val context: Context) {
             voltageAlertThresholdMv = (prefs[Keys.VOLTAGE_ALERT_MV] ?: 4250).coerceIn(4050, 4450),
             chargingThermalCapC = (prefs[Keys.CHARGING_THERMAL_CAP_C] ?: 39.0f).coerceIn(35.0f, 45.0f),
             voltageNotifyUnplug = prefs[Keys.VOLTAGE_NOTIFY_UNPLUG] ?: true,
-            voltageAutoMitigateLoad = prefs[Keys.VOLTAGE_AUTO_MITIGATE] ?: true
+            voltageAutoMitigateLoad = prefs[Keys.VOLTAGE_AUTO_MITIGATE] ?: true,
+            batterySessionStartMs = prefs[Keys.BATTERY_SESSION_START_MS] ?: 0L,
+            batterySessionStartLevel = prefs[Keys.BATTERY_SESSION_START_LEVEL] ?: -1,
+            lastDischargeDurationMs = prefs[Keys.LAST_DISCHARGE_DURATION_MS] ?: 0L
         )
     }
 
@@ -175,5 +185,19 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setVoltageAutoMitigateLoad(enabled: Boolean) {
         context.pixelGuardDataStore.edit { it[Keys.VOLTAGE_AUTO_MITIGATE] = enabled }
+    }
+
+    suspend fun updateBatterySession(
+        startMs: Long,
+        startLevel: Int,
+        lastDischargeDurationMs: Long? = null
+    ) {
+        context.pixelGuardDataStore.edit {
+            it[Keys.BATTERY_SESSION_START_MS] = startMs
+            it[Keys.BATTERY_SESSION_START_LEVEL] = startLevel
+            if (lastDischargeDurationMs != null && lastDischargeDurationMs >= 0L) {
+                it[Keys.LAST_DISCHARGE_DURATION_MS] = lastDischargeDurationMs
+            }
+        }
     }
 }
