@@ -49,6 +49,8 @@ data class PixelGuardUiState(
     val device: DeviceProfile = DeviceProfile(),
     val shizuku: ShizukuConnectionState = ShizukuConnectionState(),
     val battery: BatteryTelemetry = BatteryTelemetry(),
+    val hyperOsPower: com.pixelguard.core.model.HyperOsPowerState = com.pixelguard.core.model.HyperOsPowerState(),
+    val voltageGuard: com.pixelguard.core.domain.VoltageGuardOutcome = com.pixelguard.core.domain.VoltageGuardOutcome(),
     val memory: MemoryTelemetry = MemoryTelemetry(),
     val memoryCleanMode: MemoryCleanMode = MemoryCleanMode.STANDARD,
     val lastMemoryClean: MemoryCleanReport? = null,
@@ -110,16 +112,26 @@ class PixelGuardViewModel(
         MemoryAndOtaSnapshot(mem, mode, report, otaStatus, otaDownload)
     }
 
+    private val voltageAndBusyFlows = combine(
+        repository.hyperOsPowerState,
+        repository.voltageGuardOutcome,
+        _isBusyAction
+    ) { hyperOs, vGuard, busy ->
+        Triple(hyperOs, vGuard, busy)
+    }
+
     val uiState: StateFlow<PixelGuardUiState> = combine(
         coreFlows,
         secondaryFlows,
         memoryAndOtaFlows,
-        _isBusyAction
-    ) { core, sec, aux, busy ->
+        voltageAndBusyFlows
+    ) { core, sec, aux, (hyperOs, vGuard, busy) ->
         PixelGuardUiState(
             device = repository.deviceProfile,
             shizuku = core.shizuku,
             battery = core.battery,
+            hyperOsPower = hyperOs,
+            voltageGuard = vGuard,
             memory = aux.telemetry,
             memoryCleanMode = aux.mode,
             lastMemoryClean = aux.lastReport,
@@ -184,8 +196,9 @@ class PixelGuardViewModel(
 
                     val chargingFlipped = lastIsCharging != null && bat.isCharging != lastIsCharging
                     lastIsCharging = bat.isCharging
+                    val prefs = uiState.value.preferences
                     val staleChargingProfile =
-                        !bat.isCharging && uiState.value.preferences.activeProfileName == "充電放行模式"
+                        !bat.isCharging && prefs.activeProfileName == "充電放行模式"
 
                     if (tick % 5 == 0) {
                         repository.refreshFullScan(
@@ -195,6 +208,11 @@ class PixelGuardViewModel(
                     }
                     if (chargingFlipped || staleChargingProfile || tick == 0 || tick % 20 == 0) {
                         repository.evaluateAutomationRules()
+                    } else if (bat.isCharging && prefs.voltageGuardEnabled &&
+                        (tick % 5 == 0 || bat.perCellVoltageMv >= prefs.voltageAlertThresholdMv ||
+                            bat.temperatureC >= prefs.chargingThermalCapC)
+                    ) {
+                        repository.evaluateVoltageGuard()
                     }
                 }
                 tick++
@@ -462,6 +480,50 @@ class PixelGuardViewModel(
                 }
                 _snackbarEvents.tryEmit(s.languageSavedToast(label))
             }
+        }
+    }
+
+    fun setHyperOsPowerMode(mode: com.pixelguard.core.model.HyperOsPowerMode) {
+        runBusyAction {
+            _snackbarEvents.tryEmit(repository.setHyperOsPowerMode(mode))
+        }
+    }
+
+    fun setVoltageGuardEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            runSafe { repository.setVoltageGuardEnabled(enabled) }
+        }
+    }
+
+    fun setVoltageAlertThresholdMv(mv: Int) {
+        viewModelScope.launch {
+            runSafe {
+                repository.setVoltageAlertThresholdMv(mv)
+                val vStr = java.lang.String.format(java.util.Locale.US, "%.2f V", mv / 1000f)
+                _snackbarEvents.tryEmit("充電高壓警戒已設為 $vStr")
+            }
+        }
+    }
+
+    fun setChargingThermalCapC(tempC: Float) {
+        viewModelScope.launch {
+            runSafe {
+                repository.setChargingThermalCapC(tempC)
+                val tStr = java.lang.String.format(java.util.Locale.US, "%.0f°C", tempC)
+                _snackbarEvents.tryEmit("充電高溫減載門檻已設為 $tStr")
+            }
+        }
+    }
+
+    fun setVoltageNotifyUnplug(enabled: Boolean) {
+        viewModelScope.launch {
+            runSafe { repository.setVoltageNotifyUnplug(enabled) }
+        }
+    }
+
+    fun setVoltageAutoMitigateLoad(enabled: Boolean) {
+        viewModelScope.launch {
+            runSafe { repository.setVoltageAutoMitigateLoad(enabled) }
         }
     }
 

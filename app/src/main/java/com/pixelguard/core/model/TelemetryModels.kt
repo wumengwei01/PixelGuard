@@ -8,6 +8,66 @@ enum class ThermalSeverity(val labelZh: String, val isElevated: Boolean) {
     CRITICAL("過熱危急", true)
 }
 
+enum class VoltageZone(val labelZh: String, val isElevated: Boolean) {
+    LOW("低壓區", false),
+    OPTIMAL("最佳壽命區", false),
+    HIGH_CHARGE("中高壓充電區", false),
+    STRESS_HIGH("高壓老化警戒", true)
+}
+
+enum class PluggedSource(val labelZh: String) {
+    UNPLUGGED("電池供電"),
+    AC("AC 快充"),
+    USB("USB 充電"),
+    WIRELESS("無線充電"),
+    DOCK("底座供電")
+}
+
+enum class BatteryHealthState(val labelZh: String, val isAlert: Boolean) {
+    GOOD("健康良好", false),
+    OVERHEAT("電池過熱", true),
+    OVER_VOLTAGE("電池過壓", true),
+    COLD("低溫保護", false),
+    DEGRADED("老化警示", true),
+    UNKNOWN("一般", false)
+}
+
+enum class HyperOsPowerMode(val wireValue: String, val labelZh: String) {
+    POWER_SAVE("power_save", "省電模式"),
+    BALANCED("balanced", "均衡模式"),
+    PERFORMANCE("performance", "效能模式"),
+    UNKNOWN("unknown", "未讀取")
+}
+
+data class HyperOsPowerState(
+    val hyperOsVersionName: String = "",
+    val hyperOsIncremental: String = "",
+    val hyperOsMajorVersion: Int = 0,
+    val powerMode: HyperOsPowerMode = HyperOsPowerMode.UNKNOWN,
+    val native80ProtectionEnabled: Boolean? = null,
+    val smartChargingEnabled: Boolean? = null,
+    val negotiatedChargeVoltageMv: Int? = null,
+    val negotiatedChargeCurrentMa: Int? = null,
+    val settingsWriteBlocked: Boolean = false,
+    val lastSyncedAtMs: Long = 0L
+) {
+    val isHyperOs3Or4: Boolean
+        get() = hyperOsMajorVersion >= 3
+
+    val negotiatedInputLabel: String?
+        get() {
+            val v = negotiatedChargeVoltageMv?.takeIf { it > 0 } ?: return null
+            val a = negotiatedChargeCurrentMa?.takeIf { it > 0 }
+            val vStr = java.lang.String.format(java.util.Locale.US, "%.1fV", v / 1000f)
+            return if (a != null) {
+                val aStr = java.lang.String.format(java.util.Locale.US, "%.1fA", a / 1000f)
+                "$vStr · $aStr"
+            } else {
+                vStr
+            }
+        }
+}
+
 data class BatteryTelemetry(
     val levelPercent: Int = 100,
     val isCharging: Boolean = false,
@@ -17,10 +77,33 @@ data class BatteryTelemetry(
     val thermalSeverity: ThermalSeverity = ThermalSeverity.NONE,
     val thermalHeadroom: Float? = null, // 0.0..1.0+, >= 1.0 means throttling imminent
     val isPowerSaveMode: Boolean = false,
+    val pluggedSource: PluggedSource = PluggedSource.UNPLUGGED,
+    val healthState: BatteryHealthState = BatteryHealthState.GOOD,
+    val cycleCount: Int? = null,
+    val chargeTimeRemainingMin: Long? = null,
     val timestampMs: Long = System.currentTimeMillis()
 ) {
     val powerWatts: Float
         get() = kotlin.math.abs(currentNowMa * voltageMv) / 1_000_000f
+
+    /** Some 120W+ Xiaomi dual-cell (2S) devices report combined pack voltage ~7.4V-9.0V. */
+    val isDualCellPack: Boolean
+        get() = voltageMv >= 6000
+
+    /** Normalized single-cell equivalent voltage in mV for uniform lithium voltage stress grading. */
+    val perCellVoltageMv: Int
+        get() = if (isDualCellPack) voltageMv / 2 else voltageMv
+
+    val perCellVoltageV: Float
+        get() = perCellVoltageMv / 1000f
+
+    val voltageZone: VoltageZone
+        get() = when {
+            healthState == BatteryHealthState.OVER_VOLTAGE || perCellVoltageMv >= 4300 -> VoltageZone.STRESS_HIGH
+            perCellVoltageMv >= 4150 -> VoltageZone.HIGH_CHARGE
+            perCellVoltageMv >= 3700 -> VoltageZone.OPTIMAL
+            else -> VoltageZone.LOW
+        }
 }
 
 data class PackageRuntimeTelemetry(
@@ -88,22 +171,55 @@ data class DeviceProfile(
     val oemFamily: OemFamily = OemFamily.GENERIC,
     val chipLabel: String = "SoC",
     val sdkInt: Int = 35,
-    val androidRelease: String = ""
+    val androidRelease: String = "",
+    val hyperOsVersionName: String = "",
+    val hyperOsMajorVersion: Int = 0
 ) {
     val isHyperOsFamily: Boolean
         get() = oemFamily == OemFamily.XIAOMI_HYPEROS
+
+    val isHyperOs3Or4: Boolean
+        get() = isHyperOsFamily && hyperOsMajorVersion >= 3
+
+    val osDisplayLabel: String
+        get() = when {
+            isHyperOsFamily && hyperOsMajorVersion > 0 -> {
+                val ver = hyperOsVersionName.ifBlank { "OS$hyperOsMajorVersion" }
+                "HyperOS $hyperOsMajorVersion ($ver)"
+            }
+            else -> oemFamily.labelZh
+        }
 
     val androidVersionLabel: String
         get() = if (androidRelease.isNotBlank()) "Android $androidRelease (API $sdkInt)" else "API $sdkInt"
 
     companion object {
+        private val HYPEROS_MAJOR_REGEX = Regex("""(?:OS|HyperOS\s*)(\d+)""", RegexOption.IGNORE_CASE)
+
+        fun parseHyperOsMajor(
+            versionName: String = "",
+            versionCode: String = "",
+            incremental: String = ""
+        ): Int {
+            versionCode.trim().toIntOrNull()?.takeIf { it in 1..20 }?.let { return it }
+            for (candidate in listOf(versionName, incremental)) {
+                val m = HYPEROS_MAJOR_REGEX.find(candidate.trim())
+                val parsed = m?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (parsed != null && parsed in 1..20) return parsed
+            }
+            return 0
+        }
+
         fun detect(
             manufacturer: String,
             brand: String,
             model: String,
             socModel: String,
             sdkInt: Int = 35,
-            androidRelease: String = ""
+            androidRelease: String = "",
+            hyperOsVersionName: String = "",
+            hyperOsVersionCode: String = "",
+            hyperOsIncremental: String = ""
         ): DeviceProfile {
             val mfr = manufacturer.trim().lowercase()
             val brd = brand.trim().lowercase()
@@ -136,6 +252,12 @@ data class DeviceProfile(
                 else -> "SoC"
             }
 
+            val hyperMajor = if (oem == OemFamily.XIAOMI_HYPEROS) {
+                parseHyperOsMajor(hyperOsVersionName, hyperOsVersionCode, hyperOsIncremental)
+            } else {
+                0
+            }
+
             return DeviceProfile(
                 manufacturer = manufacturer.trim(),
                 brand = brand.trim(),
@@ -144,7 +266,9 @@ data class DeviceProfile(
                 oemFamily = oem,
                 chipLabel = chip,
                 sdkInt = sdkInt,
-                androidRelease = androidRelease.trim()
+                androidRelease = androidRelease.trim(),
+                hyperOsVersionName = hyperOsVersionName.trim(),
+                hyperOsMajorVersion = hyperMajor
             )
         }
     }

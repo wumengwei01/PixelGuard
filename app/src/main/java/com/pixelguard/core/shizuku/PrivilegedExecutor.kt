@@ -1,5 +1,7 @@
 package com.pixelguard.core.shizuku
 
+import com.pixelguard.core.model.HyperOsPowerMode
+import com.pixelguard.core.model.HyperOsPowerState
 import com.pixelguard.core.model.PackageRuntimeTelemetry
 import com.pixelguard.core.model.PrivilegedCommandResult
 import com.pixelguard.core.model.ShizukuConnectionState
@@ -49,4 +51,7 @@ interface PrivilegedExecutor {
     suspend fun killAllBackgroundProcesses(): PrivilegedCommandResult
     suspend fun sendTrimMemory(packageName: String, level: String = "COMPLETE"): PrivilegedCommandResult
     suspend fun readProcMemInfo(): String
+
+    suspend fun readHyperOsPowerState(): HyperOsPowerState
+    suspend fun setHyperOsPowerMode(mode: HyperOsPowerMode): PrivilegedCommandResult
 }

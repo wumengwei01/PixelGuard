@@ -166,4 +166,99 @@ object DumpsysParser {
             )
         }
     }
+
+    data class BatteryDumpSnapshot(
+        val maxChargingVoltageMv: Int? = null,
+        val maxChargingCurrentMa: Int? = null,
+        val chargeCounterMah: Int? = null
+    )
+
+    fun parseBatteryDump(raw: String): BatteryDumpSnapshot {
+        var maxVoltMv: Int? = null
+        var maxCurrMa: Int? = null
+        var counterMah: Int? = null
+
+        for (line in raw.lineSequence()) {
+            val trimmed = line.trim()
+            val sep = trimmed.indexOf(':')
+            if (sep <= 0) continue
+            val key = trimmed.substring(0, sep).trim().lowercase()
+            val value = trimmed.substring(sep + 1).trim().toLongOrNull() ?: continue
+
+            when (key) {
+                "max charging voltage" -> {
+                    val mv = when {
+                        value > 100_000L -> (value / 1000L).toInt() // uV -> mV
+                        value in 1L..30L -> (value * 1000L).toInt() // V -> mV
+                        else -> value.toInt()
+                    }
+                    if (mv > 0) maxVoltMv = mv
+                }
+                "max charging current" -> {
+                    val ma = if (value > 20_000L) (value / 1000L).toInt() else value.toInt()
+                    if (ma > 0) maxCurrMa = ma
+                }
+                "charge counter" -> {
+                    val mah = if (value > 50_000L) (value / 1000L).toInt() else value.toInt()
+                    if (mah > 0) counterMah = mah
+                }
+            }
+        }
+        return BatteryDumpSnapshot(
+            maxChargingVoltageMv = maxVoltMv,
+            maxChargingCurrentMa = maxCurrMa,
+            chargeCounterMah = counterMah
+        )
+    }
+
+    fun parseHyperOsPowerState(
+        rawState: String,
+        batteryDumpRaw: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): com.pixelguard.core.model.HyperOsPowerState {
+        val map = mutableMapOf<String, String>()
+        for (line in rawState.lineSequence()) {
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val k = line.substring(0, eq).trim()
+            val v = line.substring(eq + 1).trim()
+            if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) {
+                map[k] = v
+            }
+        }
+
+        val osName = map["os_name"].orEmpty()
+        val osCode = map["os_code"].orEmpty()
+        val osInc = map["os_incremental"].orEmpty()
+        val major = com.pixelguard.core.model.DeviceProfile.parseHyperOsMajor(osName, osCode, osInc)
+
+        val saveOpen = map["power_save_open"] == "1" || map["low_power"] == "1"
+        val perfOpen = map["power_perf_open"] == "1"
+        val hasAnyPowerFlag = map.containsKey("power_save_open") ||
+            map.containsKey("power_perf_open") ||
+            map.containsKey("low_power")
+        val mode = when {
+            saveOpen -> com.pixelguard.core.model.HyperOsPowerMode.POWER_SAVE
+            perfOpen -> com.pixelguard.core.model.HyperOsPowerMode.PERFORMANCE
+            hasAnyPowerFlag -> com.pixelguard.core.model.HyperOsPowerMode.BALANCED
+            else -> com.pixelguard.core.model.HyperOsPowerMode.UNKNOWN
+        }
+
+        val protect80 = map["protect_80"]?.let { it == "1" || it.equals("true", ignoreCase = true) }
+        val smartChg = map["smart_charge"]?.let { it == "1" || it.equals("true", ignoreCase = true) }
+        val batDump = parseBatteryDump(batteryDumpRaw)
+
+        return com.pixelguard.core.model.HyperOsPowerState(
+            hyperOsVersionName = osName,
+            hyperOsIncremental = osInc,
+            hyperOsMajorVersion = major,
+            powerMode = mode,
+            native80ProtectionEnabled = protect80,
+            smartChargingEnabled = smartChg,
+            negotiatedChargeVoltageMv = batDump.maxChargingVoltageMv,
+            negotiatedChargeCurrentMa = batDump.maxChargingCurrentMa,
+            settingsWriteBlocked = false,
+            lastSyncedAtMs = nowMs
+        )
+    }
 }

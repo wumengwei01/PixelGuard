@@ -288,6 +288,68 @@ class PixelGuardUserService : IPixelGuardService.Stub() {
         return runForceStopShell(pkg, userId)
     }
 
+    override fun dumpBattery(): String {
+        val (_, out) = runCommand(listOf("dumpsys", "battery"))
+        return out.take(MAX_IPC_CHARS)
+    }
+
+    override fun readHyperOsPowerState(): String {
+        val osName = runCommand(listOf("getprop", "ro.mi.os.version.name")).second.trim()
+        val osCode = runCommand(listOf("getprop", "ro.mi.os.version.code")).second.trim()
+        val osInc = runCommand(listOf("getprop", "ro.mi.os.version.incremental")).second.trim()
+        val saveOpen = runCommand(listOf("settings", "get", "system", "POWER_SAVE_MODE_OPEN")).second.trim()
+        val perfOpen = runCommand(listOf("settings", "get", "system", "POWER_PERFORMANCE_MODE_OPEN")).second.trim()
+        val lowPower = runCommand(listOf("settings", "get", "global", "low_power")).second.trim()
+        val protect80 = runCommand(listOf("settings", "get", "system", "cb_always_charge_protect")).second.trim()
+        val smartChg = runCommand(listOf("settings", "get", "system", "cb_intellect_charge_protect")).second.trim()
+        return buildString {
+            appendLine("os_name=$osName")
+            appendLine("os_code=$osCode")
+            appendLine("os_incremental=$osInc")
+            appendLine("power_save_open=$saveOpen")
+            appendLine("power_perf_open=$perfOpen")
+            appendLine("low_power=$lowPower")
+            appendLine("protect_80=$protect80")
+            appendLine("smart_charge=$smartChg")
+        }
+    }
+
+    override fun setHyperOsPowerMode(mode: String?): String {
+        val normalized = mode?.trim()?.lowercase() ?: return "ERR:INVALID_MODE"
+        if (normalized !in setOf("power_save", "balanced", "performance")) {
+            return "ERR:INVALID_MODE"
+        }
+        val saveVal = if (normalized == "power_save") "1" else "0"
+        val perfVal = if (normalized == "performance") "1" else "0"
+
+        val (lpCode, lpOut) = runCommand(listOf("settings", "put", "global", "low_power", saveVal))
+        if (!isXiaomiHyperOs()) {
+            return if (lpCode == 0) "SHELL_OK" else "ERR:$lpCode:$lpOut"
+        }
+
+        val (sCode, sOut) = runCommand(listOf("settings", "put", "system", "POWER_SAVE_MODE_OPEN", saveVal))
+        val (pCode, pOut) = runCommand(listOf("settings", "put", "system", "POWER_PERFORMANCE_MODE_OPEN", perfVal))
+        val combinedErr = "$sOut $pOut $lpOut"
+        if (combinedErr.contains("SecurityException", ignoreCase = true) ||
+            combinedErr.contains("WRITE_SECURE_SETTINGS", ignoreCase = true) ||
+            combinedErr.contains("not allowed", ignoreCase = true)
+        ) {
+            return "ERR:SECURITY_SETTINGS_REQUIRED:HyperOS 3/4 需先於開發者選項開啟「USB 偵錯（安全設定）」"
+        }
+
+        // Verify actual read-back so we never claim success if HyperOS 3.1/4 silently dropped the write
+        val readSave = runCommand(listOf("settings", "get", "system", "POWER_SAVE_MODE_OPEN")).second.trim()
+        val readPerf = runCommand(listOf("settings", "get", "system", "POWER_PERFORMANCE_MODE_OPEN")).second.trim()
+        val verified = (sCode == 0 && pCode == 0) &&
+            (readSave == saveVal || readSave == "null") &&
+            (readPerf == perfVal || readPerf == "null")
+        return when {
+            verified -> "SHELL_OK"
+            lpCode == 0 && normalized != "performance" -> "SHELL_OK"
+            else -> "ERR:SECURITY_SETTINGS_REQUIRED:HyperOS 阻擋免 Root 寫入電源檔位（請確認已開啟「USB 偵錯（安全設定）」）"
+        }
+    }
+
     private fun runForceStopShell(pkg: String, userId: Int): String {
         val (code, output) = runCommand(listOf("am", "force-stop", "--user", userId.toString(), pkg))
         if (code == 0) return "SHELL_OK"

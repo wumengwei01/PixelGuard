@@ -115,6 +115,21 @@ open class FakePrivilegedExecutor : PrivilegedExecutor {
     }
 
     override suspend fun readProcMemInfo(): String = fakeProcMemInfo
+
+    var fakeHyperOsPowerState: com.pixelguard.core.model.HyperOsPowerState =
+        com.pixelguard.core.model.HyperOsPowerState()
+    var lastSetHyperOsMode: com.pixelguard.core.model.HyperOsPowerMode? = null
+
+    override suspend fun readHyperOsPowerState(): com.pixelguard.core.model.HyperOsPowerState =
+        fakeHyperOsPowerState
+
+    override suspend fun setHyperOsPowerMode(
+        mode: com.pixelguard.core.model.HyperOsPowerMode
+    ): PrivilegedCommandResult {
+        lastSetHyperOsMode = mode
+        fakeHyperOsPowerState = fakeHyperOsPowerState.copy(powerMode = mode)
+        return PrivilegedCommandResult(success = true, track = ExecTrack.SHELL_FALLBACK)
+    }
 }
 
 class InMemoryAppPolicyDao : AppPolicyDao {

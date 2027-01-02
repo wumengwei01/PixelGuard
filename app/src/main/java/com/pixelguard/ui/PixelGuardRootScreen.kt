@@ -232,6 +232,14 @@ fun PixelGuardRootScreen(
                     onUnlockAllLocked = viewModel::unlockAllLockedApps,
                     onSetMemoryCleanMode = viewModel::setMemoryCleanMode,
                     onCleanMemory = viewModel::executeMemoryClean,
+                    onSetHyperOsPowerMode = viewModel::setHyperOsPowerMode,
+                    onSetVoltageGuardEnabled = viewModel::setVoltageGuardEnabled,
+                    onSetVoltageThresholdMv = viewModel::setVoltageAlertThresholdMv,
+                    onSetThermalCapC = viewModel::setChargingThermalCapC,
+                    onSetNotifyUnplug = viewModel::setVoltageNotifyUnplug,
+                    onSetAutoMitigate = viewModel::setVoltageAutoMitigateLoad,
+                    onOpenBatteryProtection = { openHyperOsBatteryProtection(context, state.device.isHyperOsFamily) },
+                    onOpenDeveloperOptions = { openDeveloperOptions(context) },
                     onForceStopSingle = viewModel::forceStopSingle,
                     onForceStopAndLockSingle = viewModel::forceStopAndLockSingle,
                     onNavigateToApps = { selectedTab = 1 }
@@ -348,5 +356,36 @@ private fun openDeveloperOptions(context: Context) {
     runCatching { context.startActivity(devIntent) }.onFailure {
         val fallback = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(fallback) }
+    }
+}
+
+private fun openHyperOsBatteryProtection(context: Context, isHyperOs: Boolean) {
+    val candidates = buildList {
+        if (isHyperOs) {
+            // HyperOS 3 / OS 4 native Battery Protection & Battery Settings entries
+            add(
+                Intent().setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.powercenter.PowerSettings"
+                )
+            )
+            add(
+                Intent().setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.powercenter.PowerMainActivity"
+                )
+            )
+        }
+        add(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP_MR1) {
+            add(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
+        }
+        add(Intent(Settings.ACTION_SETTINGS))
+    }
+    for (intent in candidates) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) {
+            return
+        }
     }
 }

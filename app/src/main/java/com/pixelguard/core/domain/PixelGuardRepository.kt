@@ -52,7 +52,9 @@ class PixelGuardRepository(
     private val smartKillEngine: SmartKillEngine,
     private val memoryCleanerEngine: MemoryCleanerEngine,
     private val policyEngine: BackgroundPolicyEngine,
-    private val automationEngine: AutomationRuleEngine
+    private val automationEngine: AutomationRuleEngine,
+    private val voltageGuardEngine: VoltageGuardEngine,
+    private val onVoltageAlertNotification: (title: String?, body: String?, dismiss: Boolean) -> Unit = { _, _, _ -> }
 ) {
     val deviceProfile: DeviceProfile = telemetrySource.readDeviceProfile()
     val shizukuState: StateFlow<ShizukuConnectionState> = executor.connectionState
@@ -64,6 +66,17 @@ class PixelGuardRepository(
 
     private val _batteryTelemetry = MutableStateFlow(telemetrySource.readBatteryTelemetry())
     val batteryTelemetry: StateFlow<BatteryTelemetry> = _batteryTelemetry.asStateFlow()
+
+    private val _hyperOsPowerState = MutableStateFlow(
+        com.pixelguard.core.model.HyperOsPowerState(
+            hyperOsVersionName = deviceProfile.hyperOsVersionName,
+            hyperOsMajorVersion = deviceProfile.hyperOsMajorVersion
+        )
+    )
+    val hyperOsPowerState: StateFlow<com.pixelguard.core.model.HyperOsPowerState> = _hyperOsPowerState.asStateFlow()
+
+    private val _voltageGuardOutcome = MutableStateFlow(VoltageGuardOutcome())
+    val voltageGuardOutcome: StateFlow<VoltageGuardOutcome> = _voltageGuardOutcome.asStateFlow()
 
     private val _memoryTelemetry = MutableStateFlow(telemetrySource.readMemoryTelemetry())
     val memoryTelemetry: StateFlow<MemoryTelemetry> = _memoryTelemetry.asStateFlow()
@@ -111,6 +124,21 @@ class PixelGuardRepository(
         return reading
     }
 
+    suspend fun refreshHyperOsPowerState(): com.pixelguard.core.model.HyperOsPowerState = withContext(Dispatchers.IO) {
+        val prev = _hyperOsPowerState.value
+        if (!executor.connectionState.value.isReady) {
+            return@withContext prev
+        }
+        val fetched = runCatching { executor.readHyperOsPowerState() }.getOrNull() ?: return@withContext prev
+        val merged = fetched.copy(
+            hyperOsVersionName = fetched.hyperOsVersionName.ifBlank { deviceProfile.hyperOsVersionName },
+            hyperOsMajorVersion = if (fetched.hyperOsMajorVersion > 0) fetched.hyperOsMajorVersion else deviceProfile.hyperOsMajorVersion,
+            settingsWriteBlocked = prev.settingsWriteBlocked
+        )
+        _hyperOsPowerState.value = merged
+        merged
+    }
+
     suspend fun refreshMemoryOnly(): MemoryTelemetry = withContext(Dispatchers.IO) {
         val procMem = if (executor.connectionState.value.isReady) {
             executor.readProcMemInfo().takeIf { it.isNotBlank() }
@@ -135,6 +163,7 @@ class PixelGuardRepository(
             _isScanning.value = true
             val battery = refreshBatteryOnly()
             refreshMemoryOnly()
+            refreshHyperOsPowerState()
             val installed = telemetrySource.getInstalledApps(includeSystem = false)
             val policies = runCatching { db.appPolicyDao().getAll() }
                 .getOrDefault(emptyList())
@@ -479,6 +508,84 @@ class PixelGuardRepository(
         evaluateAutomationRules(chargingOverride = isCharging)
         delay(500L)
         refreshBatteryOnly()
+        refreshHyperOsPowerState()
+    }
+
+    suspend fun setHyperOsPowerMode(
+        mode: com.pixelguard.core.model.HyperOsPowerMode
+    ): String = withContext(Dispatchers.IO) {
+        actionMutex.withLock {
+            if (!executor.connectionState.value.isReady) {
+                return@withLock "Shizuku 尚未連線，無法切換電源檔位"
+            }
+            val result = executor.setHyperOsPowerMode(mode)
+            if (result.success) {
+                _hyperOsPowerState.value = _hyperOsPowerState.value.copy(
+                    powerMode = mode,
+                    settingsWriteBlocked = false
+                )
+                refreshBatteryOnly()
+                refreshHyperOsPowerState()
+                val msg = "已切換系統電源檔位為「${mode.labelZh}」"
+                recordAudit(AuditSource.POLICY, msg, "setHyperOsPowerMode(${mode.wireValue})", true)
+                msg
+            } else {
+                val blocked = result.rawOutput.contains("SECURITY_SETTINGS_REQUIRED", ignoreCase = true)
+                if (blocked) {
+                    _hyperOsPowerState.value = _hyperOsPowerState.value.copy(settingsWriteBlocked = true)
+                }
+                val msg = result.errorMessage?.takeIf { it.isNotBlank() }
+                    ?: "無法切換系統電源檔位（請確認已開啟「USB 偵錯（安全設定）」）"
+                recordAudit(AuditSource.POLICY, msg, result.rawOutput, false)
+                msg
+            }
+        }
+    }
+
+    suspend fun evaluateVoltageGuard(): VoltageGuardOutcome = withContext(Dispatchers.IO) {
+        actionMutex.withLock {
+            val prefs = prefsRepo.current()
+            val battery = refreshBatteryOnly()
+            evaluateVoltageGuardLocked(battery, prefs, _managedApps.value)
+        }
+    }
+
+    private suspend fun evaluateVoltageGuardLocked(
+        battery: BatteryTelemetry,
+        prefs: PixelGuardPreferences,
+        apps: List<ManagedAppInfo>
+    ): VoltageGuardOutcome {
+        val outcome = voltageGuardEngine.evaluate(
+            telemetry = battery,
+            config = VoltageGuardConfig(
+                enabled = prefs.voltageGuardEnabled,
+                voltageAlertMv = prefs.voltageAlertThresholdMv,
+                thermalCapC = prefs.chargingThermalCapC,
+                notifyUnplug = prefs.voltageNotifyUnplug,
+                autoMitigateLoad = prefs.voltageAutoMitigateLoad
+            ),
+            apps = apps,
+            shizukuReady = executor.connectionState.value.isReady,
+            isHyperOs = deviceProfile.isHyperOsFamily
+        )
+        _voltageGuardOutcome.value = outcome
+        if (outcome.shouldDismissNotification) {
+            onVoltageAlertNotification(null, null, true)
+        } else if (outcome.shouldNotify) {
+            onVoltageAlertNotification(outcome.notificationTitle, outcome.notificationBody, false)
+        }
+        outcome.summaryMessage?.let { msg ->
+            recordAudit(
+                AuditSource.RULE,
+                msg,
+                "voltageGuard(${battery.perCellVoltageMv}mV, ${battery.temperatureC}C)",
+                true
+            )
+        }
+        if (outcome.mitigatedCount > 0) {
+            refreshFullScan(recordSnapshot = false)
+        }
+        return outcome
     }
 
     suspend fun evaluateAutomationRules(
@@ -508,6 +615,7 @@ class PixelGuardRepository(
                 } else if (chargingRuleEnabled && prefs.activeProfileName != "充電放行模式") {
                     prefsRepo.setActiveProfileName("充電放行模式")
                 }
+                evaluateVoltageGuardLocked(battery, prefs, _managedApps.value)
                 return@withLock emptyList()
             }
 
@@ -519,6 +627,7 @@ class PixelGuardRepository(
                 if (prefs.activeProfileName != "均衡省電") {
                     prefsRepo.setActiveProfileName("均衡省電")
                 }
+                evaluateVoltageGuardLocked(battery, prefs, _managedApps.value)
                 return@withLock emptyList()
             }
 
@@ -547,10 +656,15 @@ class PixelGuardRepository(
             outcome.summaryMessages.forEach { msg ->
                 recordAudit(AuditSource.RULE, msg, outcome.activeProfileName, true)
             }
+            val voltageOutcome = evaluateVoltageGuardLocked(battery, prefs, apps)
             if (outcome.triggeredRules.isNotEmpty() || outcome.deactivatedRules.isNotEmpty()) {
                 refreshFullScan(recordSnapshot = true)
             }
-            outcome.summaryMessages
+            val allMessages = buildList {
+                addAll(outcome.summaryMessages)
+                voltageOutcome.summaryMessage?.let { add(it) }
+            }
+            allMessages
         }
     }
 
@@ -676,6 +790,20 @@ class PixelGuardRepository(
     suspend fun setDarkStyle(style: com.pixelguard.core.model.DarkStyle) = prefsRepo.setDarkStyle(style)
     suspend fun setDynamicColorEnabled(enabled: Boolean) = prefsRepo.setDynamicColorEnabled(enabled)
     suspend fun setAppLanguage(language: com.pixelguard.core.model.AppLanguage) = prefsRepo.setAppLanguage(language)
+    suspend fun setVoltageGuardEnabled(enabled: Boolean) {
+        prefsRepo.setVoltageGuardEnabled(enabled)
+        evaluateVoltageGuard()
+    }
+    suspend fun setVoltageAlertThresholdMv(mv: Int) {
+        prefsRepo.setVoltageAlertThresholdMv(mv)
+        evaluateVoltageGuard()
+    }
+    suspend fun setChargingThermalCapC(tempC: Float) {
+        prefsRepo.setChargingThermalCapC(tempC)
+        evaluateVoltageGuard()
+    }
+    suspend fun setVoltageNotifyUnplug(enabled: Boolean) = prefsRepo.setVoltageNotifyUnplug(enabled)
+    suspend fun setVoltageAutoMitigateLoad(enabled: Boolean) = prefsRepo.setVoltageAutoMitigateLoad(enabled)
 
     suspend fun clearAuditLogs() = withContext(Dispatchers.IO) {
         runCatching { db.actionAuditDao().clearAll() }
@@ -694,13 +822,19 @@ class PixelGuardRepository(
         } else {
             "App Standby Buckets（需 Android 9+，本機自動略過）"
         }
+        val hyperOsDesc = if (deviceProfile.isHyperOsFamily) {
+            "免 Root 電芯/協商電壓監控、HyperOS 3–4 電源檔位與充電高溫減載"
+        } else {
+            "免 Root 電芯/協商電壓監控、高壓拔線提醒與充電高溫減載"
+        }
         return listOf(
             CapabilityCheck("FORCE_STOP_PACKAGES", "IActivityManager 雙軌強制停止 + am fallback", ready),
             CapabilityCheck("KILL_BG & TRIM_MEMORY", "am kill-all + send-trim-memory 釋放記憶體", ready),
             CapabilityCheck("UPDATE_APP_OPS_STATS", bgOpDesc, ready),
             CapabilityCheck("CHANGE_APP_IDLE_STATE", standbyDesc, ready && sdk >= 28),
             CapabilityCheck("WRITE_SECURE_SETTINGS", "低電量聯動系統省電模式與 60Hz 更新率", ready),
-            CapabilityCheck("BATTERY & MEMORY API", "Android 5.0+ 即時電流、溫度、RAM 與 zRAM 遙測", true)
+            CapabilityCheck("VOLTAGE & CHARGING GUARD", hyperOsDesc, true),
+            CapabilityCheck("BATTERY & MEMORY API", "Android 5.0+ 即時電流、電壓、溫度、RAM 與 zRAM 遙測", true)
         )
     }
 

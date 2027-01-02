@@ -11,9 +11,11 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.telecom.TelecomManager
+import com.pixelguard.core.model.BatteryHealthState
 import com.pixelguard.core.model.BatteryTelemetry
 import com.pixelguard.core.model.DeviceProfile
 import com.pixelguard.core.model.MemoryTelemetry
+import com.pixelguard.core.model.PluggedSource
 import com.pixelguard.core.model.ThermalSeverity
 import java.io.File
 
@@ -41,7 +43,11 @@ class DeviceTelemetrySource(private val context: Context) {
             model = Build.MODEL.orEmpty(),
             socModel = soc,
             sdkInt = Build.VERSION.SDK_INT,
-            androidRelease = Build.VERSION.RELEASE.orEmpty()
+            androidRelease = Build.VERSION.RELEASE.orEmpty(),
+            hyperOsVersionName = readSystemProperty("ro.mi.os.version.name"),
+            hyperOsVersionCode = readSystemProperty("ro.mi.os.version.code"),
+            hyperOsIncremental = readSystemProperty("ro.mi.os.version.incremental")
+                .ifBlank { Build.VERSION.INCREMENTAL.orEmpty() }
         )
     }
 
@@ -57,11 +63,25 @@ class DeviceTelemetrySource(private val context: Context) {
         val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val plugged = batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: -1
         val isCharging = resolveIsCharging(status, plugged)
+        val pluggedSource = resolvePluggedSource(plugged)
 
-        val voltageMv = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 3900)
-            ?.takeIf { it > 0 } ?: 3900
+        val rawVoltage = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 3900) ?: 3900
+        val voltageMv = normalizeBatteryVoltageMv(rawVoltage)
         val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 320) ?: 320
         val tempC = (tempTenths / 10f).coerceIn(-20f, 95f)
+
+        val rawHealth = batteryIntent?.getIntExtra(
+            BatteryManager.EXTRA_HEALTH,
+            BatteryManager.BATTERY_HEALTH_GOOD
+        ) ?: BatteryManager.BATTERY_HEALTH_GOOD
+        val healthState = resolveBatteryHealth(rawHealth)
+
+        val cycleCount = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            batteryIntent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)
+                ?.takeIf { it >= 0 }
+        } else {
+            null
+        }
 
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val rawCurrent = runCatching {
@@ -69,6 +89,15 @@ class DeviceTelemetrySource(private val context: Context) {
         }.getOrDefault(0)
         // Guard against Android 5-7 fuel-gauge sentinel Int.MIN_VALUE and normalize uA -> mA
         val currentMa = normalizeBatteryCurrentMa(rawCurrent)
+
+        val chargeTimeRemainingMin = if (isCharging && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val ms = bm?.computeChargeTimeRemaining() ?: -1L
+                if (ms > 0L) (ms / 60_000L).coerceAtLeast(1L) else null
+            }.getOrNull()
+        } else {
+            null
+        }
 
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val thermalSeverity = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -103,6 +132,10 @@ class DeviceTelemetrySource(private val context: Context) {
             thermalSeverity = thermalSeverity,
             thermalHeadroom = headroom,
             isPowerSaveMode = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false),
+            pluggedSource = pluggedSource,
+            healthState = healthState,
+            cycleCount = cycleCount,
+            chargeTimeRemainingMin = chargeTimeRemainingMin,
             timestampMs = System.currentTimeMillis()
         )
     }
@@ -215,6 +248,42 @@ class DeviceTelemetrySource(private val context: Context) {
             }
             return status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
+        }
+
+        @android.annotation.SuppressLint("PrivateApi")
+        fun readSystemProperty(key: String): String = runCatching {
+            val spClass = Class.forName("android.os.SystemProperties")
+            val getMethod = spClass.getMethod("get", String::class.java, String::class.java)
+            (getMethod.invoke(null, key, "") as? String).orEmpty().trim()
+        }.getOrDefault("")
+
+        fun normalizeBatteryVoltageMv(rawVoltage: Int): Int {
+            if (rawVoltage <= 0 || rawVoltage == Int.MAX_VALUE) return 3900
+            val mv = when {
+                rawVoltage > 100_000 -> rawVoltage / 1000 // microvolts -> mV
+                rawVoltage in 1..20 -> rawVoltage * 1000  // volts -> mV
+                else -> rawVoltage
+            }
+            return mv.coerceIn(2500, 10_000)
+        }
+
+        fun resolvePluggedSource(plugged: Int): PluggedSource = when {
+            plugged <= 0 -> PluggedSource.UNPLUGGED
+            (plugged and BatteryManager.BATTERY_PLUGGED_AC) != 0 -> PluggedSource.AC
+            (plugged and BatteryManager.BATTERY_PLUGGED_USB) != 0 -> PluggedSource.USB
+            (plugged and BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 -> PluggedSource.WIRELESS
+            (plugged and 8) != 0 -> PluggedSource.DOCK // BATTERY_PLUGGED_DOCK (API 33+)
+            else -> PluggedSource.AC
+        }
+
+        fun resolveBatteryHealth(rawHealth: Int): BatteryHealthState = when (rawHealth) {
+            BatteryManager.BATTERY_HEALTH_GOOD -> BatteryHealthState.GOOD
+            BatteryManager.BATTERY_HEALTH_OVERHEAT -> BatteryHealthState.OVERHEAT
+            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> BatteryHealthState.OVER_VOLTAGE
+            BatteryManager.BATTERY_HEALTH_COLD -> BatteryHealthState.COLD
+            BatteryManager.BATTERY_HEALTH_DEAD,
+            BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> BatteryHealthState.DEGRADED
+            else -> BatteryHealthState.UNKNOWN
         }
 
         fun normalizeBatteryCurrentMa(rawValue: Int): Int {

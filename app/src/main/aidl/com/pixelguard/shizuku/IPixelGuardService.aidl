@@ -23,4 +23,7 @@ interface IPixelGuardService {
     String sendTrimMemory(String packageName, String level) = 17;
     String readProcMemInfo() = 18;
     String forceStopAndLockPackage(String packageName, int userId) = 19;
+    String dumpBattery() = 20;
+    String readHyperOsPowerState() = 21;
+    String setHyperOsPowerMode(String mode) = 22;
 }

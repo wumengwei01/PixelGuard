@@ -1,14 +1,19 @@
 package com.pixelguard
 
+import android.Manifest
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.pixelguard.core.data.DeviceTelemetrySource
 import com.pixelguard.core.data.PixelGuardDatabase
@@ -19,6 +24,7 @@ import com.pixelguard.core.domain.MemoryCleanerEngine
 import com.pixelguard.core.domain.PixelGuardRepository
 import com.pixelguard.core.domain.SafetyWhitelistGuard
 import com.pixelguard.core.domain.SmartKillEngine
+import com.pixelguard.core.domain.VoltageGuardEngine
 import com.pixelguard.core.ota.OtaUpdateManager
 import com.pixelguard.core.shizuku.ShizukuBridge
 import com.pixelguard.core.system.OtaCheckWorker
@@ -30,14 +36,15 @@ import kotlinx.coroutines.launch
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 class AppContainer(context: Context) {
-    val database = PixelGuardDatabase.build(context)
-    val preferences = PreferencesRepository(context)
-    val telemetrySource = DeviceTelemetrySource(context)
-    val shizukuBridge = ShizukuBridge(context)
-    val otaUpdateManager = OtaUpdateManager(context)
+    private val appContext = context.applicationContext
+    val database = PixelGuardDatabase.build(appContext)
+    val preferences = PreferencesRepository(appContext)
+    val telemetrySource = DeviceTelemetrySource(appContext)
+    val shizukuBridge = ShizukuBridge(appContext)
+    val otaUpdateManager = OtaUpdateManager(appContext)
 
     val safetyGuard = SafetyWhitelistGuard(
-        selfPackageName = context.packageName,
+        selfPackageName = appContext.packageName,
         dynamicSystemCritical = listOfNotNull(
             telemetrySource.detectActiveInputMethodPackage(),
             telemetrySource.detectDefaultDialerPackage(),
@@ -69,6 +76,10 @@ class AppContainer(context: Context) {
         executor = shizukuBridge
     )
 
+    val voltageGuardEngine = VoltageGuardEngine(
+        smartKillEngine = smartKillEngine
+    )
+
     val repository = PixelGuardRepository(
         db = database,
         prefsRepo = preferences,
@@ -79,8 +90,48 @@ class AppContainer(context: Context) {
         smartKillEngine = smartKillEngine,
         memoryCleanerEngine = memoryCleanerEngine,
         policyEngine = policyEngine,
-        automationEngine = automationEngine
+        automationEngine = automationEngine,
+        voltageGuardEngine = voltageGuardEngine,
+        onVoltageAlertNotification = { title, body, dismiss ->
+            handleVoltageGuardNotification(appContext, title, body, dismiss)
+        }
     )
+
+    private fun handleVoltageGuardNotification(
+        ctx: Context,
+        title: String?,
+        body: String?,
+        dismiss: Boolean
+    ) {
+        val nm = NotificationManagerCompat.from(ctx)
+        if (dismiss) {
+            runCatching { nm.cancel(PixelGuardApp.NOTIF_ID_VOLTAGE_GUARD) }
+            return
+        }
+        if (title.isNullOrBlank() || body.isNullOrBlank()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val pi = PendingIntent.getActivity(ctx, PixelGuardApp.NOTIF_ID_VOLTAGE_GUARD, openIntent, piFlags)
+
+        val notif = NotificationCompat.Builder(ctx, PixelGuardApp.CHANNEL_AUTOMATION)
+            .setSmallIcon(R.drawable.ic_tile_bolt)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { nm.notify(PixelGuardApp.NOTIF_ID_VOLTAGE_GUARD, notif) }
+    }
 }
 
 class PixelGuardApp : Application() {
@@ -191,5 +242,6 @@ class PixelGuardApp : Application() {
         const val CHANNEL_AUTOMATION = "pixelguard_automation"
         const val CHANNEL_SHIZUKU = "pixelguard_shizuku"
         const val CHANNEL_OTA = "pixelguard_ota"
+        const val NOTIF_ID_VOLTAGE_GUARD = 4003
     }
 }

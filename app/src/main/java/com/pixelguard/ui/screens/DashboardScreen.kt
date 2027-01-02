@@ -69,6 +69,14 @@ fun DashboardScreen(
     onUnlockAllLocked: () -> Unit,
     onSetMemoryCleanMode: (MemoryCleanMode) -> Unit,
     onCleanMemory: () -> Unit,
+    onSetHyperOsPowerMode: (com.pixelguard.core.model.HyperOsPowerMode) -> Unit,
+    onSetVoltageGuardEnabled: (Boolean) -> Unit,
+    onSetVoltageThresholdMv: (Int) -> Unit,
+    onSetThermalCapC: (Float) -> Unit,
+    onSetNotifyUnplug: (Boolean) -> Unit,
+    onSetAutoMitigate: (Boolean) -> Unit,
+    onOpenBatteryProtection: () -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
     onForceStopSingle: (ManagedAppInfo) -> Unit,
     onForceStopAndLockSingle: (ManagedAppInfo) -> Unit,
     onNavigateToApps: () -> Unit
@@ -120,7 +128,22 @@ fun DashboardScreen(
             )
         }
 
-        // 3. RAM Monitor & One-Tap Memory Cleaner Card
+        // 3. HyperOS 3-4 Battery Voltage & Charging Protection Guard Card
+        item {
+            VoltageGuardCard(
+                state = state,
+                onSetHyperOsPowerMode = onSetHyperOsPowerMode,
+                onSetVoltageGuardEnabled = onSetVoltageGuardEnabled,
+                onSetVoltageThresholdMv = onSetVoltageThresholdMv,
+                onSetThermalCapC = onSetThermalCapC,
+                onSetNotifyUnplug = onSetNotifyUnplug,
+                onSetAutoMitigate = onSetAutoMitigate,
+                onOpenBatteryProtection = onOpenBatteryProtection,
+                onOpenDeveloperOptions = onOpenDeveloperOptions
+            )
+        }
+
+        // 4. RAM Monitor & One-Tap Memory Cleaner Card
         item {
             MemoryCleanerCard(
                 memory = state.memory,
@@ -133,7 +156,7 @@ fun DashboardScreen(
             )
         }
 
-        // 4. Power Trend Chart
+        // 5. Power Trend Chart
         item {
             PowerTrendCard(history = state.powerHistory)
         }
@@ -251,7 +274,7 @@ private fun TelemetryHeroCard(
                         }
                     }
                     Text(
-                        text = "${state.device.model} · ${state.device.oemFamily.labelZh}",
+                        text = "${state.device.model} · ${state.device.osDisplayLabel}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -286,7 +309,12 @@ private fun TelemetryHeroCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = java.lang.String.format(java.util.Locale.US, "%.2f W", bat.powerWatts),
+                        text = java.lang.String.format(
+                            java.util.Locale.US,
+                            "%.2f W · %.2f V",
+                            bat.powerWatts,
+                            bat.perCellVoltageV
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

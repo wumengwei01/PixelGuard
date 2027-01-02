@@ -404,4 +404,19 @@ class ShizukuBridge(private val context: Context) : PrivilegedExecutor {
     override suspend fun readProcMemInfo(): String {
         return withService("") { it.readProcMemInfo() }
     }
+
+    override suspend fun readHyperOsPowerState(): com.pixelguard.core.model.HyperOsPowerState {
+        return withService(com.pixelguard.core.model.HyperOsPowerState()) { svc ->
+            val rawState = svc.readHyperOsPowerState()
+            val batDump = svc.dumpBattery()
+            DumpsysParser.parseHyperOsPowerState(rawState, batDump)
+        }
+    }
+
+    override suspend fun setHyperOsPowerMode(
+        mode: com.pixelguard.core.model.HyperOsPowerMode
+    ): PrivilegedCommandResult {
+        val raw = withService("") { it.setHyperOsPowerMode(mode.wireValue) }
+        return parseExecResult(raw)
+    }
 }

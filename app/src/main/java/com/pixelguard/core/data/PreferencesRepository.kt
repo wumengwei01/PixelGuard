@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.pixelguard.core.model.AppLanguage
@@ -36,7 +37,12 @@ data class PixelGuardPreferences(
     val themeMode: ThemeMode = ThemeMode.FOLLOW_SYSTEM,
     val darkStyle: DarkStyle = DarkStyle.CHARCOAL,
     val dynamicColorEnabled: Boolean = true,
-    val appLanguage: AppLanguage = AppLanguage.SYSTEM
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    val voltageGuardEnabled: Boolean = true,
+    val voltageAlertThresholdMv: Int = 4250,
+    val chargingThermalCapC: Float = 39.0f,
+    val voltageNotifyUnplug: Boolean = true,
+    val voltageAutoMitigateLoad: Boolean = true
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -53,6 +59,11 @@ class PreferencesRepository(private val context: Context) {
         val DARK_STYLE = stringPreferencesKey("dark_style")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_enabled")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val VOLTAGE_GUARD_ENABLED = booleanPreferencesKey("voltage_guard_enabled")
+        val VOLTAGE_ALERT_MV = intPreferencesKey("voltage_alert_threshold_mv")
+        val CHARGING_THERMAL_CAP_C = floatPreferencesKey("charging_thermal_cap_c")
+        val VOLTAGE_NOTIFY_UNPLUG = booleanPreferencesKey("voltage_notify_unplug")
+        val VOLTAGE_AUTO_MITIGATE = booleanPreferencesKey("voltage_auto_mitigate_load")
     }
 
     val preferences: Flow<PixelGuardPreferences> = context.pixelGuardDataStore.data
@@ -85,7 +96,12 @@ class PreferencesRepository(private val context: Context) {
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: true,
             appLanguage = prefs[Keys.APP_LANGUAGE]
                 ?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
-                ?: AppLanguage.SYSTEM
+                ?: AppLanguage.SYSTEM,
+            voltageGuardEnabled = prefs[Keys.VOLTAGE_GUARD_ENABLED] ?: true,
+            voltageAlertThresholdMv = (prefs[Keys.VOLTAGE_ALERT_MV] ?: 4250).coerceIn(4050, 4450),
+            chargingThermalCapC = (prefs[Keys.CHARGING_THERMAL_CAP_C] ?: 39.0f).coerceIn(35.0f, 45.0f),
+            voltageNotifyUnplug = prefs[Keys.VOLTAGE_NOTIFY_UNPLUG] ?: true,
+            voltageAutoMitigateLoad = prefs[Keys.VOLTAGE_AUTO_MITIGATE] ?: true
         )
     }
 
@@ -139,5 +155,25 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAppLanguage(language: AppLanguage) {
         context.pixelGuardDataStore.edit { it[Keys.APP_LANGUAGE] = language.name }
+    }
+
+    suspend fun setVoltageGuardEnabled(enabled: Boolean) {
+        context.pixelGuardDataStore.edit { it[Keys.VOLTAGE_GUARD_ENABLED] = enabled }
+    }
+
+    suspend fun setVoltageAlertThresholdMv(mv: Int) {
+        context.pixelGuardDataStore.edit { it[Keys.VOLTAGE_ALERT_MV] = mv.coerceIn(4050, 4450) }
+    }
+
+    suspend fun setChargingThermalCapC(tempC: Float) {
+        context.pixelGuardDataStore.edit { it[Keys.CHARGING_THERMAL_CAP_C] = tempC.coerceIn(35.0f, 45.0f) }
+    }
+
+    suspend fun setVoltageNotifyUnplug(enabled: Boolean) {
+        context.pixelGuardDataStore.edit { it[Keys.VOLTAGE_NOTIFY_UNPLUG] = enabled }
+    }
+
+    suspend fun setVoltageAutoMitigateLoad(enabled: Boolean) {
+        context.pixelGuardDataStore.edit { it[Keys.VOLTAGE_AUTO_MITIGATE] = enabled }
     }
 }
