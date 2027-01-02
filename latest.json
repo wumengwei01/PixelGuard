@@ -1,11 +1,11 @@
 {
-  "versionCode": 11,
-  "versionName": "1.0.10",
-  "apkFileName": "PixelGuard-v1.0.10.apk",
-  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.0.10.apk",
-  "apkSizeBytes": 1635703,
-  "sha256": "cc07e83dc2d5cc6c76aaf54ca55dbc7f8d7d1435b358d448a318933c6122cf89",
-  "publishedAt": "2026-12-31T16:04:00Z",
-  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.0.10",
-  "changelog": "PixelGuard v1.0.10（修復拔除充電線後未跳回原本模式）：\n• 新增動態電源廣播監聽（ContextCompat.registerReceiver）：突破 Android 8+ 靜態清單限制，插拔充電線或切換系統省電模式時即時收到 ACTION_POWER_CONNECTED / ACTION_POWER_DISCONNECTED 並立即重評情境\n• 修正 100% 滿電拔線殘留問題：充放電判定改為結合 EXTRA_PLUGGED 與 EXTRA_STATUS，即使電量 100% 暫留 BATTERY_STATUS_FULL，只要拔線（plugged == 0）即刻判定為未充電\n• 補齊前景即時重評機制：開啟 App、返回前景、點擊重新整理、偵測插拔邊緣或發現非充電卻仍顯示「充電放行模式」時，立即退出充電放行並切回「均衡省電」或對應規則模式（如「夜間極致待機」）\n• 修正規則退出狀態機：排除當輪已停用規則避免狀態標籤滯留一輪，並移除充電放行模式冷卻延遲且在 Shizuku 暫時離線時仍同步清除卡住的充電放行標籤"
+  "versionCode": 12,
+  "versionName": "1.1.0",
+  "apkFileName": "PixelGuard-v1.1.0.apk",
+  "apkUrl": "https://raw.githubusercontent.com/wumengwei01/PixelGuard/ota/PixelGuard-v1.1.0.apk",
+  "apkSizeBytes": 1667562,
+  "sha256": "d0d8d46a435ca2f37c8c4538995a96497a4ce4a02aaff2603684c294ec35fda9",
+  "publishedAt": "2027-01-02T17:00:00Z",
+  "releasePageUrl": "https://github.com/wumengwei01/PixelGuard/releases/tag/v1.1.0",
+  "changelog": "PixelGuard v1.1.0（新增小米 HyperOS 3–4 免 Root 電壓監控與充電保護聯動）：\n• 支援 HyperOS 3（Android 16）與 HyperOS 4（Android 17）版本自動辨識（讀取 ro.mi.os.version.*），並於總覽卡片即時顯示電芯電壓、安全區間（低壓／最佳壽命／中高壓充電／高壓老化警戒）與 120W 雙電芯等效換算\n• 新增 Shizuku 免 Root 讀取 dumpsys battery 充電器協商輸入電壓與電流（如 11.0V · 6.0A）、循環次數（Android 14+）、預估充滿時間，以及 HyperOS 原生 80% 保護／智慧充電狀態\n• 新增 HyperOS 3–4 免 Root 三段電源檔位速切（省電／均衡／效能）並附帶寫入回讀驗證，若未開啟「USB 偵錯（安全設定）」會即時提示並提供直達開關入口\n• 新增主動充電電壓與溫控守護引擎：可自訂高壓拔線警戒（4.15V–4.35V）與充電溫控門檻（37°C–41°C），達標推送拔線提醒（拔線自動清除通知）並自動強停高耗電背景 App 減載降溫\n• 新增一鍵直達 HyperOS 3–4 原生「80% 電池保護」設定頁（多層相容備援），並完成四國語言在地化"
 }
